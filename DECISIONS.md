@@ -3,6 +3,33 @@
 Every deviation from PLAN.md, and every choice the plan leaves open, with
 the reason. Newest first.
 
+## 2026-11-27: controller model and rendering
+
+- **The DNS topology is in sites.yaml, per agent** (`agents.<name>.dns`),
+  which PLAN.md's data model left out: allowed clients, upstreams, static
+  records, extra forwarders (Zeetim) and `forward_zones`. A zone listed
+  in `forward_zones` has its suffixes forwarded to its owning agent; that
+  is how ADMIN sees dev and home names while nothing lower sees ADMIN's.
+- **Fallback rule for forwarded zones:** an authoritative zone is
+  forwarded with `no_fallback` (its names are private, and asking
+  Cloudflare would only leak them); an explicit zone falls back, since
+  its suffix also holds public names the defaults can answer.
+- **Two zones can't both serve DNS for one suffix;** `home` and `public`
+  share `patapouf.club` only because `public` has `dns: none`.
+- **A site belongs to the most specific matching zone,** so a name can't
+  be placed on an agent whose DNS would never be asked for it.
+- **HTTP is rendered explicitly,** with automatic HTTPS off: a `:80`
+  server redirects short names and site names to HTTPS, and `:443` serves
+  the one certificate pair from `/certs`. Nothing in an agent tries ACME.
+- **PROXY protocol** is accepted from the listed sources only
+  (`proxy_protocol`, dmz-haproxy); anyone else sending a header is
+  rejected, plain connections are still served (staging tests).
+- **The admin endpoint is an input to rendering,** supplied by the push
+  side, which holds the mTLS material. Without it the agent gets the local
+  endpoint and `persist: true` (certwatch and `--resume` need it).
+- **Each rendered config is provisioned by Caddy itself in the tests,**
+  besides golden files, so a wrong field name fails CI rather than a push.
+
 ## 2026-11-27: certwatch written
 
 - **It reloads from Caddy's autosaved config.** Caddy has no exported way

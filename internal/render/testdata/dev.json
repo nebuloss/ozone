@@ -1,0 +1,155 @@
+{
+  "admin": {
+    "config": {
+      "persist": true
+    },
+    "listen": "localhost:2019"
+  },
+  "apps": {
+    "certwatch": {
+      "paths": [
+        "/certs"
+      ]
+    },
+    "http": {
+      "servers": {
+        "http": {
+          "automatic_https": {
+            "disable": true
+          },
+          "listen": [
+            ":80"
+          ],
+          "routes": [
+            {
+              "handle": [
+                {
+                  "handler": "static_response",
+                  "headers": {
+                    "Location": [
+                      "https://{http.request.host}{http.request.uri}"
+                    ]
+                  },
+                  "status_code": 308
+                }
+              ],
+              "match": [
+                {
+                  "host": [
+                    "forgejo.dev.patapouf.club"
+                  ]
+                }
+              ],
+              "terminal": true
+            }
+          ]
+        },
+        "https": {
+          "automatic_https": {
+            "disable": true
+          },
+          "listen": [
+            ":443"
+          ],
+          "routes": [
+            {
+              "handle": [
+                {
+                  "handler": "subroute",
+                  "routes": [
+                    {
+                      "handle": [
+                        {
+                          "handler": "reverse_proxy",
+                          "upstreams": [
+                            {
+                              "dial": "10.0.50.7:3000"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "match": [
+                {
+                  "host": [
+                    "forgejo.dev.patapouf.club"
+                  ]
+                }
+              ],
+              "terminal": true
+            }
+          ],
+          "tls_connection_policies": [
+            {}
+          ]
+        }
+      }
+    },
+    "tls": {
+      "certificates": {
+        "load_files": [
+          {
+            "certificate": "/certs/fullchain.pem",
+            "key": "/certs/privkey.pem"
+          }
+        ]
+      }
+    },
+    "zonedns": {
+      "allow": [
+        "10.0.50.0/24",
+        "10.0.0.4/32"
+      ],
+      "answer_ipv4": "10.0.50.1",
+      "default_upstreams": [
+        {
+          "addr": "1.1.1.1:853",
+          "proto": "tls",
+          "server_name": "cloudflare-dns.com"
+        }
+      ],
+      "forwarders": [
+        {
+          "no_fallback": true,
+          "suffix": "insia.net",
+          "upstreams": [
+            {
+              "addr": "192.168.200.19"
+            }
+          ]
+        },
+        {
+          "no_fallback": false,
+          "suffix": "patapouf.club",
+          "upstreams": [
+            {
+              "addr": "10.0.10.1:53"
+            }
+          ]
+        },
+        {
+          "no_fallback": true,
+          "suffix": "zeetim.com",
+          "upstreams": [
+            {
+              "addr": "192.168.200.19"
+            }
+          ]
+        }
+      ],
+      "listen": [
+        "udp/10.0.50.1:53",
+        "tcp/10.0.50.1:53"
+      ],
+      "zones": [
+        {
+          "mode": "authoritative",
+          "name": "dev.patapouf.club"
+        }
+      ]
+    }
+  }
+}

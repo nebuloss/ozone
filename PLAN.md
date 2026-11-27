@@ -194,43 +194,22 @@ published by adm-agent as `zones.admin.patapouf.club`.
 - **Source of truth**: one file, `sites.yaml`, that you can read, diff and
   back up. The UI edits it and every change is committed to a local git
   repository, so there's a history and an easy undo.
-- **Data model**:
-
-```yaml
-zones:
-  admin:  {agent: adm, suffixes: [admin.patapouf.club, dmz.patapouf.club], dns: authoritative}
-  dev:    {agent: dev, suffixes: [dev.patapouf.club], dns: authoritative}
-  home:   {agent: srv, suffixes: [patapouf.club], dns: explicit}
-  public: {agent: dmz, suffixes: [patapouf.club], dns: none}
-
-agents:
-  adm: {address: 10.0.0.4,  admin_api: "https://10.0.0.4:2021",  certs: /certs}
-  dev: {address: 10.0.50.1, admin_api: "https://10.0.50.1:2021", certs: /certs}
-  srv: {address: 10.0.10.1, admin_api: "https://10.0.10.1:2021", certs: /certs}
-  dmz: {address: 10.0.60.2, admin_api: "https://10.0.60.2:2021", certs: /certs}
-
-sites:
-  - name: vault.patapouf.club
-    zone: home
-    upstream: https://10.0.10.7:8000
-    tls_insecure_upstream: true        # Vaultwarden's self-signed backend
-  - name: forgejo.dev.patapouf.club
-    zone: dev
-    upstream: http://10.0.50.7:3000
-  - name: cafard.patapouf.club
-    zone: public
-    upstream: http://10.0.60.9:8790
-  - name: cafard.dmz.patapouf.club     # admin part of the same app
-    zone: admin
-    upstream: http://10.0.60.9:8791
-  - name: cdn.patapouf.club
-    zone: public
-    upstream: http://10.0.60.4:3001
-    websocket_upstream: http://10.0.60.4:8081   # Upgrade: websocket goes here
-```
+- **Data model**: `deploy/sites.example.yaml` is the reference, and
+  `internal/model` parses it strictly (unknown fields are errors). In
+  short:
+  - `zones`: name, owning agent, suffixes, `dns` mode (`authoritative`,
+    `explicit` or `none`);
+  - `agents`: address, admin API URL, certificate directory, optional
+    `proxy_protocol` sources, and a `dns` section (allowed clients,
+    `forward_zones` it may see, extra forwarders, upstreams, static
+    records);
+  - `sites`: name, zone, upstream, plus `tls_insecure_upstream`,
+    `websocket_upstream` and `short_name`.
 
 - **Validation before any push**:
-  - each name must end with one of its zone's suffixes;
+  - each name must end with one of its zone's suffixes, and belong to the
+    most specific zone that matches (`x.dev.patapouf.club` can't be a
+    home site);
   - home and public sites share `patapouf.club`, so a name can't be both;
   - names must be unique;
   - upstreams must be reachable from the agent (a TCP check through the
