@@ -64,7 +64,15 @@ while [ $# -gt 0 ]; do
 	shift
 done
 
+writable() {
+	target="$1"
+	while [ ! -e "$target" ]; do target="$(dirname "$target")"; done
+	[ -w "$target" ]
+}
+
 if [ "$(id -u)" -eq 0 ]; then
+	SUDO=""
+elif [ "$WITH_SYSTEMD" -eq 0 ] && writable "$PREFIX/bin"; then
 	SUDO=""
 elif command -v sudo >/dev/null 2>&1; then
 	SUDO="sudo"
