@@ -59,9 +59,13 @@ scripts/remote.sh make dist-all                    # release archives + checksum
 | `internal/render` | each agent's Caddy JSON (golden files in `testdata/`, `go test ./internal/render -update` to rewrite) |
 | `internal/pki` | controller CA, client certificate, per-agent intermediates |
 | `internal/push` | mTLS client for the agents' admin endpoints |
-| `internal/web` | UI, not written yet |
+| `internal/store` | sites.yaml edits, validated, committed to git in the state directory |
+| `internal/status` | the checks behind `ozonectl status` and the status page |
+| `internal/web` | UI: html/template, no JavaScript, embedded assets |
+| `caddy/agentapi` | `/ozone/*` admin endpoints the controller's checks call |
 | `deploy/` | `ozone.service` (agent unit), later `sites.example.yaml` |
-| `scripts/install.sh` | install a release (and `--systemd` the agent) |
+| `scripts/install.sh` | install a release (`--systemd` the agent, `--controller` the controller) |
+| `scripts/staging.sh` | full lifecycle in a private network namespace; run it before a release |
 | `scripts/remote.sh` | sync to dev-build and run the checks |
 | `.github/workflows/` | CI on push, release on a `v*` tag |
 

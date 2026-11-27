@@ -1,0 +1,36 @@
+[Unit]
+Description=ozonectl, the ozone controller (web UI and pushes)
+Documentation=https://github.com/nebuloss/ozone
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ozonectl
+Group=ozonectl
+# Plain HTTP for adm-agent to publish as zones.admin.patapouf.club. Listen
+# on the container's address (not localhost) when adm-agent runs elsewhere.
+ExecStart=/usr/local/bin/ozonectl -dir /var/lib/ozonectl serve -listen 127.0.0.1:8390
+Restart=on-failure
+RestartSec=2s
+
+# sites.yaml, its git history, the CA and the password live here.
+StateDirectory=ozonectl
+StateDirectoryMode=0700
+UMask=0077
+
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

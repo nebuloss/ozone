@@ -28,6 +28,15 @@ jobs:
       - name: Build
         run: make build
 
+      # The whole lifecycle with the real binaries in a private network
+      # namespace: enrollment, DNS over UDP and TCP, HTTPS, pushes, DNS
+      # during reloads, certificate renewal, restart, web UI. Ubuntu
+      # restricts unprivileged user namespaces by default; lift that here.
+      - name: Staging run
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          scripts/staging.sh
+
       # The same source and VERSION must give the same bytes, with or without
       # .git, or a published binary cannot be checked against its tag.
       - name: Build is reproducible

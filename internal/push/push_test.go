@@ -24,6 +24,7 @@ import (
 	_ "github.com/caddyserver/caddy/v2/modules/standard"
 	"github.com/caddyserver/certmagic"
 
+	_ "github.com/nebuloss/ozone/caddy/agentapi"
 	_ "github.com/nebuloss/ozone/caddy/certwatch"
 	_ "github.com/nebuloss/ozone/caddy/zonedns"
 	"github.com/nebuloss/ozone/internal/model"
@@ -203,6 +204,39 @@ func TestAdminEndpointRefusals(t *testing.T) {
 	// ...and our controller refuses an agent it can't verify.
 	if _, err := New(other).Running(ctx, l.adminAPI); err == nil || IsRefusal(err) {
 		t.Errorf("unverified agent accepted: %v", err)
+	}
+}
+
+func TestAgentChecks(t *testing.T) {
+	l := startLab(t)
+	c := New(l.ca)
+	waitRunning(t, c, l.adminAPI)
+	ctx := context.Background()
+
+	// The lab agent serves no DNS.
+	if _, err := c.DNSStats(ctx, l.adminAPI); err == nil || !strings.Contains(err.Error(), "no DNS") {
+		t.Errorf("stats without DNS: %v", err)
+	}
+	if _, err := c.LookupName(ctx, l.adminAPI, "x.lab.test", "A"); err == nil {
+		t.Error("lookup without DNS answered")
+	}
+
+	// TCP reachability, from the agent.
+	up, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer up.Close()
+	d, err := c.DialFrom(ctx, l.adminAPI, up.Addr().String())
+	if err != nil || !d.OK {
+		t.Errorf("dial to a listener: %+v %v", d, err)
+	}
+	d, err = c.DialFrom(ctx, l.adminAPI, "127.0.0.1:"+strconv.Itoa(freePort(t)))
+	if err != nil || d.OK || d.Error == "" {
+		t.Errorf("dial to nothing: %+v %v", d, err)
+	}
+	if _, err := c.DialFrom(ctx, l.adminAPI, "no-port"); err == nil || !IsRefusal(err) {
+		t.Errorf("bad addr: %v", err)
 	}
 }
 

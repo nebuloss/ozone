@@ -228,12 +228,14 @@ published by adm-agent as `zones.admin.patapouf.club`.
   with an intermediate CA limited to its own address, which signs its
   admin endpoint certificate. The agents pin the controller's client
   certificate (`ozonectl ca init`, `ozonectl enroll`, `ozonectl push`).
-- **Status page**: per agent, it shows:
-  - the config version it runs;
-  - the certificate expiry, read from what the agent actually serves;
-  - a DNS self-test, querying each site's name through each agent's DNS
-    from the controller;
-  - the upstream health.
+- **Status page**: per agent and site, through each agent's admin
+  endpoint (no other port needed):
+  - whether the agent runs the rendered config, or has changes pending;
+  - the certificate it actually serves for each name, and its expiry;
+  - a DNS self-test: each site's name asked of its own agent and of every
+    agent that forwards its zone;
+  - whether the agent can open TCP to each upstream;
+  - DNS counters.
 - **Outside-world checklist** for public sites: the controller can't touch
   Cloudflare or Certimate (their tokens stay out of it). It shows what's
   missing instead: "cafard.patapouf.club: no public DNS record",
@@ -288,6 +290,7 @@ ozone/
 | Unit | `zonedns`: suffix matching (longest wins), explicit vs authoritative mode, NXDOMAIN with SOA, ACL refusal, failover between upstreams, cache TTLs, records derived from Caddy host matchers |
 | Unit | controller: validation rules, rendering (golden JSON per agent), diffing (push only changed agents) |
 | Integration | a test starts Caddy with the modules in-process, loads a rendered config, then checks DNS answers with real DNS clients and HTTP routing with an `httptest` backend, including a reload under load (no dropped DNS queries) |
+| Staging in a namespace | `scripts/staging.sh`, on dev-build and in CI: controller and agent with the real binaries in a private network namespace; enrollment, DNS (UDP, TCP), HTTPS, redirects, pushes, DNS during reloads, certificate renewal, restart, web UI |
 | Staging on the real network | each new agent runs next to its NPM on a temporary address. Every name is tested with `dig @agent` and `curl --resolve`, from each zone, before the switch |
 
 ## Migration, phase by phase

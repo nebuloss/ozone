@@ -3,6 +3,41 @@
 Every deviation from PLAN.md, and every choice the plan leaves open, with
 the reason. Newest first.
 
+## 2026-11-27: status, web UI, staging
+
+- **Every check goes through the agent's mTLS admin endpoint** (module
+  `admin.api.ozone`: `/ozone/lookup`, `/ozone/stats`, `/ozone/dial`,
+  `/ozone/certificate`), so the status page needs no rule beyond TCP 2021
+  from the controller. PLAN.md had the controller query each agent's DNS
+  directly; that would have needed port 53 from ADMIN to every zone, and
+  every agent's `allow` list to include the controller. `/ozone/dial` only
+  opens and closes a TCP connection, nothing is sent.
+- **zonedns owns its sockets** instead of using Caddy's `Listen`. Found by
+  the staging run: on Linux, Caddy opens a fresh SO_REUSEPORT socket per
+  config, the kernel spreads queries over the old and new sockets during
+  a reload, and queries queued in the old one are lost when it closes. Now
+  one socket and one server live per address as long as any config uses
+  it, and a reload swaps the resolver atomically (a config that fails to
+  start hands the address back). Staging: 0 of 101,353 queries lost
+  across 6 reloads.
+- **Loopback is not rate limited.** It is the agent itself: the
+  controller's checks reach the resolver as 127.0.0.1.
+- **The UI edits sites only.** Zones and agents change rarely and carry
+  the network's structure, so they stay in the file. Saving a site
+  rewrites sites.yaml from the parsed config: comments in a hand-edited
+  file are not kept. Each save is a git commit; Undo is a new commit.
+- **Nothing is pushed on save.** Edits accumulate and Push sends them,
+  per agent, showing the result; the status page marks agents with
+  changes not pushed yet.
+- **No JavaScript at all** (PLAN.md suggested htmx): plain forms, a strict
+  CSP (`default-src 'none'`), a per-session CSRF token on every POST,
+  SameSite=Strict HTTP-only cookies, argon2id, and 5 failed logins per
+  client per 15 minutes. The UI listens on 127.0.0.1:8390 (8317 is
+  claudication's) for adm-agent to publish.
+- **Staging runs in a user + network namespace** (`unshare -rn`): a
+  private root and loopback, so the real binaries bind 53, 80 and 443 on
+  dev-build and in CI without root or any change to the machine.
+
 ## 2026-11-27: mTLS between controller and agents
 
 - **A private CA with one intermediate per agent** (chosen over pinning

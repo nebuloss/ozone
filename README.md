@@ -16,10 +16,10 @@ needs and migration plan are in [PLAN.md](PLAN.md).
 
 ## Status
 
-Phase 0 (build). Both Caddy modules (`zonedns`, `certwatch`) are written
-and tested, and so is the controller's command line: `sites.yaml`, the
-CA, enrollment, rendering and mTLS push. The web UI and the status page
-are next.
+Phase 0 (build) is complete: both Caddy modules, the controller (CLI and
+web UI), mTLS enrollment and push, the status checks, and a staging run
+of the whole lifecycle (`scripts/staging.sh`, also in CI). Next is phase
+1: the controller container and srv-agent next to srv-npm.
 
 ## Controller
 
@@ -29,7 +29,14 @@ ozonectl check                # validate /var/lib/ozonectl/sites.yaml
 ozonectl enroll srv /tmp/srv  # once per agent: its intermediate CA and first config
 ozonectl push -n              # what would change, per agent
 ozonectl push                 # push the agents whose config differs
+ozonectl status               # every check; exit 1 on any problem
+ozonectl passwd               # the UI account (password on stdin)
+ozonectl serve                # the UI on 127.0.0.1:8390, for adm-agent to publish
 ```
+
+Install the controller with `install.sh --systemd --controller`
+(`ozonectl.service`, state in `/var/lib/ozonectl`, history in git
+there).
 
 ## Install
 
@@ -61,6 +68,7 @@ pushing, the same checks run on **dev-build**:
 ```sh
 scripts/remote.sh                 # gofmt check, go build, go vet, go test -race
 scripts/remote.sh make dist-all   # the release archives, into dist/ there
+scripts/remote.sh scripts/staging.sh   # the full lifecycle in a private network namespace
 ```
 
 See [AGENTS.md](AGENTS.md) for the details.

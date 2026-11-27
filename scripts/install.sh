@@ -17,6 +17,8 @@
 # Flags:
 #   --systemd         also create the ozone user and the agent's unit, and
 #                     (re)start it
+#   --controller      with --systemd: set up ozonectl.service (the
+#                     controller) instead of the agent
 #   --uninstall       remove what this script installed (keeps /var/lib/ozone)
 #   --version <tag>   same as OZONE_VERSION
 #   --prefix <path>   same as PREFIX
@@ -28,10 +30,8 @@ BINARIES="ozone ozonectl"
 PREFIX="${PREFIX:-/usr/local}"
 VERSION="${OZONE_VERSION:-}"
 WITH_SYSTEMD=0
+CONTROLLER=0
 UNINSTALL=0
-
-UNIT="/etc/systemd/system/ozone.service"
-SERVICE_USER="ozone"
 
 TMP=""
 cleanup() { if [ -n "$TMP" ]; then rm -rf "$TMP"; fi; }
@@ -44,6 +44,7 @@ need() { command -v "$1" >/dev/null 2>&1 || die "$1 is required but not installe
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--systemd) WITH_SYSTEMD=1 ;;
+	--controller) CONTROLLER=1 ;;
 	--uninstall) UNINSTALL=1 ;;
 	--version)
 		shift
@@ -56,7 +57,7 @@ while [ $# -gt 0 ]; do
 		PREFIX="$1"
 		;;
 	-h | --help)
-		sed -n '3,24p' "$0" | sed 's/^# \{0,1\}//'
+		sed -n '3,26p' "$0" | sed 's/^# \{0,1\}//'
 		exit 0
 		;;
 	*) die "unknown option: $1 (try --help)" ;;
@@ -70,6 +71,16 @@ writable() {
 	[ -w "$target" ]
 }
 
+if [ "$CONTROLLER" -eq 1 ]; then
+	SERVICE="ozonectl"
+	STATE="/var/lib/ozonectl"
+else
+	SERVICE="ozone"
+	STATE="/var/lib/ozone"
+fi
+UNIT="/etc/systemd/system/$SERVICE.service"
+SERVICE_USER="$SERVICE"
+
 if [ "$(id -u)" -eq 0 ]; then
 	SUDO=""
 elif [ "$WITH_SYSTEMD" -eq 0 ] && writable "$PREFIX/bin"; then
@@ -82,12 +93,12 @@ fi
 
 if [ "$UNINSTALL" -eq 1 ]; then
 	if [ -f "$UNIT" ]; then
-		$SUDO systemctl disable --now ozone.service 2>/dev/null || true
+		$SUDO systemctl disable --now "$SERVICE.service" 2>/dev/null || true
 		$SUDO rm -f "$UNIT"
 		$SUDO systemctl daemon-reload
 	fi
 	for b in $BINARIES; do $SUDO rm -f "$PREFIX/bin/$b"; done
-	say "ozone removed; /var/lib/ozone (saved config) is kept"
+	say "ozone removed; $STATE is kept"
 	exit 0
 fi
 
@@ -130,13 +141,19 @@ say "installed $("$PREFIX/bin/ozonectl" version) into $PREFIX/bin"
 if [ "$WITH_SYSTEMD" -eq 1 ]; then
 	need systemctl
 	if ! id "$SERVICE_USER" >/dev/null 2>&1; then
-		$SUDO useradd --system --no-create-home --home-dir /var/lib/ozone \
+		$SUDO useradd --system --no-create-home --home-dir "$STATE" \
 			--shell /usr/sbin/nologin "$SERVICE_USER"
 	fi
-	sed "s#/usr/local/bin/#$PREFIX/bin/#g" "$TMP/$name/deploy/ozone.service" |
+	sed "s#/usr/local/bin/#$PREFIX/bin/#g" "$TMP/$name/deploy/$SERVICE.service" |
 		$SUDO tee "$UNIT" >/dev/null
 	$SUDO systemctl daemon-reload
-	$SUDO systemctl enable ozone.service >/dev/null
-	$SUDO systemctl restart ozone.service
-	say "ozone.service enabled and (re)started"
+	$SUDO systemctl enable "$SERVICE.service" >/dev/null
+	if [ "$CONTROLLER" -eq 1 ] && ! $SUDO test -f "$STATE/password"; then
+		$SUDO install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0700 "$STATE"
+		say "ozonectl.service enabled, not started. As $SERVICE_USER, in $STATE: put sites.yaml,"
+		say "then run: ozonectl ca init; ozonectl passwd; then systemctl start ozonectl"
+	else
+		$SUDO systemctl restart "$SERVICE.service"
+		say "$SERVICE.service enabled and (re)started"
+	fi
 fi

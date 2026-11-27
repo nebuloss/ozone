@@ -78,7 +78,7 @@ func Agent(c *model.Config, name string, opts Options) ([]byte, error) {
 
 // remoteAdmin opens the mTLS admin endpoint on the agent's address. Only
 // the controller's certificate is accepted, and only for loading a config
-// and reading the running one.
+// and reading the running one, plus the agent's read-only checks.
 func remoteAdmin(admin, apps obj, a *model.Agent, controller []byte) {
 	u, _ := url.Parse(a.AdminAPI) // validated by the model
 	admin["identity"] = obj{
@@ -92,6 +92,9 @@ func remoteAdmin(admin, apps obj, a *model.Agent, controller []byte) {
 			"permissions": []obj{
 				{"paths": []string{"/load"}, "methods": []string{"POST"}},
 				{"paths": []string{"/config/"}, "methods": []string{"GET"}},
+				// The agent's checks (DNS lookups, stats, served certificate,
+				// TCP reachability of upstreams), read-only.
+				{"paths": []string{"/ozone/"}, "methods": []string{"GET"}},
 			},
 		}},
 	}

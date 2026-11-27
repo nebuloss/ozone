@@ -1,0 +1,34 @@
+{{define "content"}}
+{{with .Data}}
+<div class="actions">
+  <form method="post" action="/push" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button class="primary">Push changes</button></form>
+  <form method="post" action="/refresh" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button>Check again</button></form>
+  <span class="muted">Checked {{when .At}} · {{.Problems}} problem(s)</span>
+</div>
+
+<h2>Agents</h2>
+<table>
+<tr><th>Agent</th><th>Address</th><th>Config</th><th>DNS queries</th></tr>
+{{range .Agents}}
+<tr class="{{if not .Config.OK}}bad{{else if not .InSync}}pending{{end}}">
+  <td>{{.Name}}</td><td>{{.Address}}</td><td>{{.Config.Detail}}</td>
+  <td>{{with .Stats}}{{range .Results}}{{.Key}} {{.Value}} {{end}}{{with .UpstreamFailures}}<br><span class="warn">upstream failures: {{range .}}{{.Key}} {{.Value}} {{end}}</span>{{end}}{{else}}<span class="muted">none</span>{{end}}</td>
+</tr>
+{{end}}
+</table>
+
+<h2>Sites</h2>
+<table>
+<tr><th>Site</th><th>Zone</th><th>DNS</th><th>Certificate</th><th>Upstream</th></tr>
+{{range .Sites}}
+<tr>
+  <td><a href="/sites/edit?name={{.Name}}">{{.Name}}</a></td>
+  <td>{{.Zone}} <span class="muted">({{.Agent}})</span></td>
+  <td>{{range .DNS}}<div class="{{if .OK}}ok{{else}}bad{{end}}">{{.Detail}}</div>{{end}}{{with .PublicDNS}}<div class="{{if .OK}}ok{{else}}bad{{end}}">{{.Detail}}</div>{{end}}</td>
+  <td class="{{if .Certificate.OK}}ok{{else}}bad{{end}}">{{.Certificate.Detail}}</td>
+  <td>{{range .Upstreams}}<div class="{{if .OK}}ok{{else}}bad{{end}}">{{.Detail}}</div>{{end}}</td>
+</tr>
+{{end}}
+</table>
+{{end}}
+{{end}}

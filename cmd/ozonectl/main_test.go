@@ -132,3 +132,22 @@ sites: []
 		t.Errorf("push to an unknown agent: exit %d, out %q", code, out)
 	}
 }
+
+func TestPasswd(t *testing.T) {
+	dir := t.TempDir()
+	var out, errOut bytes.Buffer
+	e := &env{dir: dir, stdout: &out, stderr: &errOut}
+	if err := e.passwd([]string{"-user", "guillaume"}, strings.NewReader("a long enough password\n")); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "password"))
+	if err != nil || !strings.HasPrefix(string(data), "guillaume:$argon2id$") {
+		t.Fatalf("password file: %q %v", data, err)
+	}
+	if info, _ := os.Stat(filepath.Join(dir, "password")); info.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v", info.Mode())
+	}
+	if err := e.passwd(nil, strings.NewReader("short\n")); err == nil {
+		t.Error("short password accepted")
+	}
+}
