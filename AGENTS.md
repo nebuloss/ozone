@@ -55,7 +55,11 @@ scripts/remote.sh make dist-all                    # release archives + checksum
 | `caddy/zonedns` | Caddy app: DNS for the agent's own sites, suffix forwarders, ACL, cache |
 | `caddy/certwatch` | Caddy app: reload on certificate file changes |
 | `internal/version` | build version string |
-| `internal/model`, `internal/render`, `internal/push`, `internal/web` | controller parts, created as each is written (see PLAN.md, "Repository") |
+| `internal/model` | `sites.yaml` types, strict parsing, validation |
+| `internal/render` | each agent's Caddy JSON (golden files in `testdata/`, `go test ./internal/render -update` to rewrite) |
+| `internal/pki` | controller CA, client certificate, per-agent intermediates |
+| `internal/push` | mTLS client for the agents' admin endpoints |
+| `internal/web` | UI, not written yet |
 | `deploy/` | `ozone.service` (agent unit), later `sites.example.yaml` |
 | `scripts/install.sh` | install a release (and `--systemd` the agent) |
 | `scripts/remote.sh` | sync to dev-build and run the checks |

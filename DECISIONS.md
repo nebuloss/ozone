@@ -3,6 +3,31 @@
 Every deviation from PLAN.md, and every choice the plan leaves open, with
 the reason. Newest first.
 
+## 2026-11-27: mTLS between controller and agents
+
+- **A private CA with one intermediate per agent** (chosen over pinning
+  each agent's self-made CA, and over one CA key shared by all agents).
+  The root key never leaves the controller. Each agent receives, once, at
+  enrollment: the root certificate (no key) and its own intermediate CA,
+  name-constrained to its own address (and no DNS name). Caddy's `pki`
+  app signs the agent's admin endpoint certificate with it. A compromised
+  agent, the DMZ one included, can't issue a certificate the controller
+  would accept for any other agent.
+- **The controller's client certificate is pinned** in each agent's
+  `admin.remote.access_control`, with only `POST /load` and
+  `GET /config/` allowed. The client always presents it: Caddy advertises
+  the pinned leaf as the acceptable CA, so Go's default selection would
+  send nothing.
+- **Enrollment writes the agent's first config** as Caddy's autosave
+  file, so `ozone run --resume` starts with the remote endpoint already
+  open; every later change is an `ozonectl push`.
+- **Caveat: re-creating the CA** (not re-enrolling an agent) leaves each
+  agent's admin certificate signed by the old root until Caddy renews it
+  (hours). Delete the agent's identity certificate in its storage
+  (`/var/lib/ozone/data/caddy/certificates/ozone*`) when that happens.
+- **Push compares JSON values, not bytes,** with what the agent reports
+  running, and loads only the agents that differ.
+
 ## 2026-11-27: controller model and rendering
 
 - **The DNS topology is in sites.yaml, per agent** (`agents.<name>.dns`),

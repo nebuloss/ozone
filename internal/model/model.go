@@ -49,6 +49,9 @@ type Agent struct {
 	// Certs is the directory holding fullchain.pem and privkey.pem.
 	// Default /certs.
 	Certs string `yaml:"certs,omitempty"`
+	// PKI is the directory holding the agent's intermediate CA, written by
+	// `ozonectl enroll`. Default /etc/ozone/pki.
+	PKI string `yaml:"pki,omitempty"`
 	// ProxyProtocol lists the load balancers (CIDR or address) allowed to
 	// send a PROXY protocol header on port 443, so the agent sees the real
 	// client address. Others sending one are rejected; plain connections
@@ -163,6 +166,9 @@ func (c *Config) normalize() {
 		if a != nil && a.Certs == "" {
 			a.Certs = "/certs"
 		}
+		if a != nil && a.PKI == "" {
+			a.PKI = "/etc/ozone/pki"
+		}
 	}
 	for _, s := range c.Sites {
 		if s != nil {
@@ -214,11 +220,17 @@ func (c *Config) Validate() error {
 		if _, err := netip.ParseAddr(a.Address); err != nil {
 			bad("agent %s: address %q is not an IP address", an, a.Address)
 		}
-		if u, err := url.Parse(a.AdminAPI); err != nil || u.Scheme != "https" || u.Host == "" {
-			bad("agent %s: admin_api %q must be an https:// URL", an, a.AdminAPI)
+		if u, err := url.Parse(a.AdminAPI); err != nil || u.Scheme != "https" || u.Port() == "" || (u.Path != "" && u.Path != "/") {
+			bad("agent %s: admin_api %q must be https://<address>:<port>", an, a.AdminAPI)
+		} else if ip, err := netip.ParseAddr(u.Hostname()); err != nil || ip.String() != a.Address {
+			// The agent's admin certificate names its address only.
+			bad("agent %s: admin_api host %q must be the agent's address %s", an, u.Hostname(), a.Address)
 		}
 		if !strings.HasPrefix(a.Certs, "/") {
 			bad("agent %s: certs %q must be an absolute path", an, a.Certs)
+		}
+		if !strings.HasPrefix(a.PKI, "/") {
+			bad("agent %s: pki %q must be an absolute path", an, a.PKI)
 		}
 		for _, s := range a.ProxyProtocol {
 			if !validPrefix(s) {

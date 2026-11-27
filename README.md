@@ -17,9 +17,19 @@ needs and migration plan are in [PLAN.md](PLAN.md).
 ## Status
 
 Phase 0 (build). Both Caddy modules (`zonedns`, `certwatch`) are written
-and tested, and so are the controller's model (`sites.yaml`) and the
-rendering of each agent's Caddy config. Pushing configs (mTLS) and the web
-UI are next; `ozonectl` only has a `version` command so far.
+and tested, and so is the controller's command line: `sites.yaml`, the
+CA, enrollment, rendering and mTLS push. The web UI and the status page
+are next.
+
+## Controller
+
+```sh
+ozonectl ca init              # once: the CA and the controller's client certificate
+ozonectl check                # validate /var/lib/ozonectl/sites.yaml
+ozonectl enroll srv /tmp/srv  # once per agent: its intermediate CA and first config
+ozonectl push -n              # what would change, per agent
+ozonectl push                 # push the agents whose config differs
+```
 
 ## Install
 

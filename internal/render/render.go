@@ -7,6 +7,7 @@
 package render
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -17,20 +18,25 @@ import (
 	"strings"
 
 	"github.com/nebuloss/ozone/internal/model"
+	"github.com/nebuloss/ozone/internal/pki"
 )
 
-// Admin is the admin endpoint part of an agent's config, supplied by the
-// controller (it holds the mTLS material). A nil Admin renders the local
-// endpoint only.
-type Admin struct {
-	// Raw is the "admin" object, rendered as given.
-	Raw json.RawMessage
+// Options are what the controller adds to the rendering.
+type Options struct {
+	// ControllerCert is the controller's client certificate (DER). When
+	// set, the agent opens its remote admin endpoint (mTLS, this
+	// certificate only) with a server certificate from its own
+	// intermediate CA. Without it, only the local endpoint is rendered.
+	ControllerCert []byte
 }
+
+// pkiCA is the name of the agent's CA in Caddy's pki app.
+const pkiCA = "ozone"
 
 type obj = map[string]any
 
 // Agent renders the full Caddy config of the named agent.
-func Agent(c *model.Config, name string, admin *Admin) ([]byte, error) {
+func Agent(c *model.Config, name string, opts Options) ([]byte, error) {
 	a, ok := c.Agents[name]
 	if !ok {
 		return nil, fmt.Errorf("unknown agent %q", name)
@@ -59,18 +65,48 @@ func Agent(c *model.Config, name string, admin *Admin) ([]byte, error) {
 		apps["zonedns"] = dns
 	}
 
-	cfg := obj{
-		"admin": obj{
-			"listen": "localhost:2019",
-			// certwatch and --resume reload from the autosave.
-			"config": obj{"persist": true},
+	admin := obj{
+		"listen": "localhost:2019",
+		// certwatch and --resume reload from the autosave.
+		"config": obj{"persist": true},
+	}
+	if len(opts.ControllerCert) > 0 {
+		remoteAdmin(admin, apps, a, opts.ControllerCert)
+	}
+	return json.MarshalIndent(obj{"admin": admin, "apps": apps}, "", "  ")
+}
+
+// remoteAdmin opens the mTLS admin endpoint on the agent's address. Only
+// the controller's certificate is accepted, and only for loading a config
+// and reading the running one.
+func remoteAdmin(admin, apps obj, a *model.Agent, controller []byte) {
+	u, _ := url.Parse(a.AdminAPI) // validated by the model
+	admin["identity"] = obj{
+		"identifiers": []string{a.Address},
+		"issuers":     []obj{{"module": "internal", "ca": pkiCA}},
+	}
+	admin["remote"] = obj{
+		"listen": net.JoinHostPort(a.Address, u.Port()),
+		"access_control": []obj{{
+			"public_keys": []string{base64.StdEncoding.EncodeToString(controller)},
+			"permissions": []obj{
+				{"paths": []string{"/load"}, "methods": []string{"POST"}},
+				{"paths": []string{"/config/"}, "methods": []string{"GET"}},
+			},
+		}},
+	}
+	apps["pki"] = obj{
+		"certificate_authorities": obj{
+			pkiCA: obj{
+				"name": "ozone agent",
+				// The root's key stays with the controller; the agent signs
+				// with its intermediate, limited to its own address.
+				"root":          obj{"certificate": path.Join(a.PKI, pki.AgentRootFile)},
+				"intermediate":  obj{"certificate": path.Join(a.PKI, pki.AgentIntermediateFile), "private_key": path.Join(a.PKI, pki.AgentIntermediateKeyFile)},
+				"install_trust": false,
+			},
 		},
-		"apps": apps,
 	}
-	if admin != nil && len(admin.Raw) > 0 {
-		cfg["admin"] = admin.Raw
-	}
-	return json.MarshalIndent(cfg, "", "  ")
 }
 
 // sitesOf returns the sites the agent serves, sorted by name.

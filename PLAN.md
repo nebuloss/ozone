@@ -224,6 +224,10 @@ published by adm-agent as `zones.admin.patapouf.club`.
 - **Push**: a `POST /load` with the rendered config to each changed agent,
   over mTLS. The agent applies it atomically or rejects it, and the
   controller shows the result per agent.
+- **Trust**: a private CA on the controller; each agent is enrolled once
+  with an intermediate CA limited to its own address, which signs its
+  admin endpoint certificate. The agents pin the controller's client
+  certificate (`ozonectl ca init`, `ozonectl enroll`, `ozonectl push`).
 - **Status page**: per agent, it shows:
   - the config version it runs;
   - the certificate expiry, read from what the agent actually serves;

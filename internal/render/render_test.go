@@ -45,7 +45,7 @@ func TestGolden(t *testing.T) {
 	c := loadExample(t)
 	for name := range c.Agents {
 		t.Run(name, func(t *testing.T) {
-			got, err := Agent(c, name, nil)
+			got, err := Agent(c, name, Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -69,9 +69,9 @@ func TestGolden(t *testing.T) {
 
 func TestDeterministic(t *testing.T) {
 	c := loadExample(t)
-	first, _ := Agent(c, "adm", nil)
+	first, _ := Agent(c, "adm", Options{})
 	for range 20 {
-		again, _ := Agent(c, "adm", nil)
+		again, _ := Agent(c, "adm", Options{})
 		if !bytes.Equal(first, again) {
 			t.Fatal("rendering is not deterministic")
 		}
@@ -89,7 +89,7 @@ func TestCaddyAcceptsConfigs(t *testing.T) {
 	}
 	for name := range c.Agents {
 		t.Run(name, func(t *testing.T) {
-			raw, err := Agent(c, name, nil)
+			raw, err := Agent(c, name, Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -109,7 +109,7 @@ func TestCaddyAcceptsConfigs(t *testing.T) {
 func TestContent(t *testing.T) {
 	c := loadExample(t)
 	get := func(agent string) map[string]any {
-		raw, err := Agent(c, agent, nil)
+		raw, err := Agent(c, agent, Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -120,7 +120,7 @@ func TestContent(t *testing.T) {
 		return m
 	}
 	has := func(agent, needle string) bool {
-		raw, _ := Agent(c, agent, nil)
+		raw, _ := Agent(c, agent, Options{})
 		return strings.Contains(string(raw), needle)
 	}
 
@@ -172,16 +172,27 @@ func TestContent(t *testing.T) {
 	}
 }
 
-func TestAdminOverride(t *testing.T) {
+func TestRemoteAdmin(t *testing.T) {
 	c := loadExample(t)
-	raw, err := Agent(c, "srv", &Admin{Raw: json.RawMessage(`{"listen":"localhost:2019","remote":{"listen":":2021"}}`)})
+	raw, err := Agent(c, "srv", Options{ControllerCert: []byte("controller")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `":2021"`) {
-		t.Error("admin override ignored")
+	for _, want := range []string{
+		`"listen": "10.0.10.1:2021"`,
+		`"identifiers": [`,
+		`"Y29udHJvbGxlcg=="`, // base64 of the certificate
+		`"/etc/ozone/pki/intermediate.key"`,
+		`"module": "internal"`,
+	} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("remote admin: missing %s", want)
+		}
 	}
-	if _, err := Agent(c, "ghost", nil); err == nil {
+	if strings.Contains(string(raw), "root.key") {
+		t.Error("agent config refers to the root key")
+	}
+	if _, err := Agent(c, "ghost", Options{}); err == nil {
 		t.Error("unknown agent rendered")
 	}
 }
