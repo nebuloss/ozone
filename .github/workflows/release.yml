@@ -1,0 +1,66 @@
+name: Release
+
+# Push a tag v1.2.3 and the release appears. A tag with a hyphen
+# (v1.2.3-rc1) is published as a pre-release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build a release for'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve the version
+        id: version
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if [ -n "${{ github.event.inputs.tag }}" ]; then tag="${{ github.event.inputs.tag }}"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          case "$tag" in *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
+                          *)  echo "prerelease=false" >> "$GITHUB_OUTPUT" ;; esac
+
+      # Never publish something that does not pass its own checks.
+      - name: Verify
+        run: make verify
+
+      - name: Cross-compile
+        run: make dist-all VERSION="${{ steps.version.outputs.tag }}"
+
+      # The pre-installed gh CLI, so the step holding a write token runs no
+      # third-party code. Create or refresh: re-running a release updates its
+      # assets instead of failing.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ steps.version.outputs.tag }}"
+          assets="dist/ozone_*.tar.gz dist/ozone_*_checksums.txt"
+          args="--title $tag --generate-notes"
+          if [ "${{ steps.version.outputs.prerelease }}" = "true" ]; then
+            args="$args --prerelease"
+          fi
+          # shellcheck disable=SC2086
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" $assets --clobber
+          else
+            gh release create "$tag" $args $assets
+          fi

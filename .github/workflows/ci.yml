@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # gofmt, go vet and go test -race, without rewriting anything.
+      - name: Verify
+        run: make verify
+
+      - name: Build
+        run: make build
+
+      # The same source and VERSION must give the same bytes, with or without
+      # .git, or a published binary cannot be checked against its tag.
+      - name: Build is reproducible
+        run: |
+          set -eu
+          V=reproducibility-check
+          rm -rf /tmp/withgit /tmp/nogit
+          mkdir /tmp/withgit /tmp/nogit
+          tar --exclude=./dist -cf - . | tar -xf - -C /tmp/withgit
+          tar --exclude=./dist --exclude=./.git -cf - . | tar -xf - -C /tmp/nogit
+          make -C /tmp/withgit build VERSION="$V" >/dev/null
+          make -C /tmp/nogit build VERSION="$V" >/dev/null
+          for b in ozone ozonectl; do
+            first="$(sha256sum /tmp/withgit/dist/$b | cut -d' ' -f1)"
+            second="$(sha256sum /tmp/nogit/dist/$b | cut -d' ' -f1)"
+            if [ "$first" != "$second" ]; then
+              echo "::error::$b is not reproducible ($first vs $second)"
+              exit 1
+            fi
+            echo "$b reproducible: $first"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ozone-linux-amd64
+          path: |
+            dist/ozone
+            dist/ozonectl
+          if-no-files-found: error

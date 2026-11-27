@@ -1,0 +1,46 @@
+[Unit]
+Description=ozone agent (Caddy reverse proxy and DNS for one zone)
+Documentation=https://github.com/nebuloss/ozone
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=ozone
+Group=ozone
+# --resume: start on the last config the controller pushed (Caddy autosaves
+# it), so the agent serves its zone after a reboot even with the controller
+# down. With no saved config it starts empty, admin API on localhost only.
+ExecStart=/usr/local/bin/ozone run --resume --environ
+TimeoutStopSec=10s
+Restart=on-failure
+RestartSec=2s
+
+# Caddy keeps its autosaved config under XDG_CONFIG_HOME and its storage
+# under XDG_DATA_HOME.
+Environment=XDG_CONFIG_HOME=/var/lib/ozone/config
+Environment=XDG_DATA_HOME=/var/lib/ozone/data
+StateDirectory=ozone
+StateDirectoryMode=0700
+
+# Ports 53, 80 and 443 without root.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+# Certimate's certificates, mounted read-only into the container.
+ReadOnlyPaths=-/certs
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

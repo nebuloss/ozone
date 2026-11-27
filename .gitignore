@@ -1,0 +1,12 @@
+# Built binaries.
+/dist/
+/ozone
+/ozonectl
+
+# A real sites.yaml describes the network; only deploy/sites.example.yaml is
+# tracked.
+/sites.yaml
+
+# Keys and certificates for the controller's mTLS never belong in git.
+*.key
+*.pem

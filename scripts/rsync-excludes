@@ -1,0 +1,9 @@
+# What scripts/remote.sh never syncs to dev-build.
+# A leading / anchors a pattern to the tree root, so it cannot match a
+# same-named entry deeper in the tree.
+/.git/
+/dist/
+/ozone
+/ozonectl
+# A real sites.yaml holds the network layout; only the example is tracked.
+/sites.yaml
