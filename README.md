@@ -16,8 +16,9 @@ needs and migration plan are in [PLAN.md](PLAN.md).
 
 ## Status
 
-Phase 0 (build). `zonedns` is written and tested; `certwatch` and the
-controller are next. `ozonectl` only has a `version` command so far.
+Phase 0 (build). Both Caddy modules, `zonedns` and `certwatch`, are
+written and tested; the controller is next. `ozonectl` only has a
+`version` command so far.
 
 ## Install
 

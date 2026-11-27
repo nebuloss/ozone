@@ -3,6 +3,22 @@
 Every deviation from PLAN.md, and every choice the plan leaves open, with
 the reason. Newest first.
 
+## 2026-11-27: certwatch written
+
+- **It reloads from Caddy's autosaved config.** Caddy has no exported way
+  for an app to read the running config, and the agents already depend on
+  the autosave for `--resume`, so it is by construction the config that
+  runs. Consequence: an agent must not set `admin.config.persist` to
+  false; the reload logs an error saying so if the file is missing.
+- **Polling as well as fsnotify,** every minute by default. Certimate's
+  files reach the agents through read-only bind mounts from pve; an event
+  can be lost if a mount's source is replaced, and a missed renewal would
+  only show up as an expired certificate.
+- **Hash, don't trust events:** a reload happens only when the content of
+  the watched files differs from what this config instance started with,
+  and at most once per instance; a failed reload is retried at the next
+  check.
+
 ## 2026-11-27: named ozone, shipped by GitHub Actions
 
 - **Name: ozone** (was zoneproxy): the agent binary is `ozone`, the

@@ -146,8 +146,14 @@ by hand):
 
 ### 2. Caddy module `certwatch` (a small Caddy app)
 
-- **Watches** the certificate files mounted at `/certs`, using `fsnotify`.
-  On change, it reloads Caddy's current config.
+- **Watches** the certificate files mounted at `/certs`, using `fsnotify`
+  on their directories plus a check every minute in case an event is
+  missed. Only a change of content counts (files are hashed), and a
+  renewal writing several files reloads once (5 s debounce).
+- **Reloads** the config Caddy autosaved (the one `--resume` starts from)
+  with a forced reload, so the tls app reads the new files. A rejected
+  reload leaves the running config in place and is retried at the next
+  check.
 - **Why not Caddy's own ACME:** Caddy could renew certificates itself, but
   the token would then sit in every agent. Certimate stays the only issuer.
 - **Effect on pve:** the `certs-reload` path unit and script go away.

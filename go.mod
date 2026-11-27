@@ -5,6 +5,7 @@ go 1.27.0
 require (
 	codeberg.org/miekg/dns v0.6.151
 	github.com/caddyserver/caddy/v2 v2.11.9
+	github.com/fsnotify/fsnotify v1.10.1
 	go.uber.org/zap v1.28.0
 	golang.org/x/time v0.16.0
 )
