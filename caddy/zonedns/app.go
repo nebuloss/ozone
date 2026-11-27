@@ -22,7 +22,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"strings"
 	"time"
@@ -108,8 +107,7 @@ type App struct {
 
 	ctx      caddy.Context
 	resolver *resolver
-	servers  []*dns.Server
-	closers  []func() error
+	leases   []lease
 	logger   *zap.Logger
 }
 
@@ -282,64 +280,58 @@ func (a *App) Validate() error {
 	return nil
 }
 
-// Start opens the listeners through Caddy, so sockets are reused across
-// config reloads and DNS keeps answering while a new config loads.
+// Start attaches this config's resolver to the DNS sockets, opening the
+// ones no running config holds. A reload therefore never closes a socket
+// that stays in use, and DNS keeps answering while a new config loads.
 func (a *App) Start() error {
 	for _, l := range a.Listen {
 		na, err := caddy.ParseNetworkAddress(l)
 		if err != nil {
 			return err
 		}
-		ln, err := na.Listen(a.ctx, 0, net.ListenConfig{})
+		ls, err := acquire(na, a.resolver)
 		if err != nil {
 			a.stopServers()
-			return fmt.Errorf("listen %q: %w", l, err)
+			return err
 		}
-		srv := &dns.Server{Handler: a.resolver, UDPSize: dns.DefaultMsgSize}
-		switch v := ln.(type) {
-		case net.PacketConn:
-			udp, ok := unwrapUDP(v)
-			if !ok {
-				_ = v.Close()
-				a.stopServers()
-				return fmt.Errorf("listen %q: %T is not a UDP socket", l, v)
-			}
-			srv.PacketConn = udp
-			srv.Net = "udp"
-			a.closers = append(a.closers, v.Close)
-		case net.Listener:
-			srv.Listener = v
-			srv.Net = "tcp"
-			a.closers = append(a.closers, v.Close)
-		default:
-			a.stopServers()
-			return fmt.Errorf("listen %q: unexpected listener type %T", l, ln)
-		}
-		// Shutdown is only safe once the server has started, so wait for it.
-		started := make(chan struct{})
-		srv.NotifyStartedFunc = func(context.Context) { close(started) }
-		failed := make(chan error, 1)
-		go func(s *dns.Server, addr string) {
-			if err := s.ListenAndServe(); err != nil {
-				failed <- err
-			}
-		}(srv, l)
-		select {
-		case <-started:
-		case err := <-failed:
-			a.stopServers()
-			return fmt.Errorf("listen %q: %w", l, err)
-		}
-		a.servers = append(a.servers, srv)
+		a.leases = append(a.leases, ls)
 		a.logger.Info("dns listening", zap.String("listen", l))
 	}
 	return nil
 }
 
-// Stop shuts the servers down and releases the listeners.
+// Stop detaches this config, closing the sockets nothing else uses.
 func (a *App) Stop() error {
 	a.stopServers()
 	return nil
+}
+
+// Answer is the outcome of a Lookup.
+type Answer struct {
+	Rcode  string   `json:"rcode"`
+	Result string   `json:"result"` // local, nxdomain, forwarded, ...
+	Values []string `json:"values"` // rdata of the answer records of the asked type
+}
+
+// Lookup resolves name for qtype exactly as a client on loopback would be
+// answered: owned names, zones, forwarders and cache included. It lets the
+// controller test an agent's DNS through the agent's admin endpoint.
+func (a *App) Lookup(ctx context.Context, name string, qtype uint16) (Answer, error) {
+	if a.resolver == nil {
+		return Answer{}, errors.New("zonedns is not provisioned")
+	}
+	req := dnsutil.SetQuestion(new(dns.Msg), dnsutil.Fqdn(name), qtype)
+	if req == nil {
+		return Answer{}, fmt.Errorf("unknown type %d", qtype)
+	}
+	resp, result := a.resolver.resolve(ctx, netip.MustParseAddr("127.0.0.1"), req)
+	out := Answer{Rcode: dnsutil.RcodeToString(resp.Rcode), Result: result, Values: []string{}}
+	for _, rr := range resp.Answer {
+		if dns.RRToType(rr) == qtype {
+			out.Values = append(out.Values, rr.Data().String())
+		}
+	}
+	return out, nil
 }
 
 // Stats returns a copy of the query counters since the app was provisioned.
@@ -351,29 +343,10 @@ func (a *App) Stats() Snapshot {
 }
 
 func (a *App) stopServers() {
-	for _, s := range a.servers {
-		s.Shutdown(context.Background())
+	for _, l := range a.leases {
+		l.release(a.resolver)
 	}
-	for _, c := range a.closers {
-		_ = c()
-	}
-	a.servers, a.closers = nil, nil
-}
-
-// unwrapUDP finds the *net.UDPConn under Caddy's listener wrappers; the dns
-// server needs the socket itself.
-func unwrapUDP(pc net.PacketConn) (*net.UDPConn, bool) {
-	for range 8 {
-		switch v := pc.(type) {
-		case *net.UDPConn:
-			return v, true
-		case interface{ Unwrap() net.PacketConn }:
-			pc = v.Unwrap()
-		default:
-			return nil, false
-		}
-	}
-	return nil, false
+	a.leases = nil
 }
 
 // siteHosts returns every literal host name of the "http" app's routes,

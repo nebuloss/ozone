@@ -403,3 +403,23 @@ func countOf(cs []Count, key string) uint64 {
 	}
 	return 0
 }
+
+func TestLookup(t *testing.T) {
+	ex := &fakeExchanger{answers: map[string]func(*dns.Msg) (*dns.Msg, error){"9.9.9.9:53": upstreamA("192.0.2.1")}}
+	a := &App{resolver: newTestResolver(t, ex)}
+	got, err := a.Lookup(context.Background(), "Vault.Example", dns.TypeA)
+	if err != nil || got.Rcode != "NOERROR" || got.Result != resultLocal || len(got.Values) != 1 || got.Values[0] != "10.0.10.1" {
+		t.Errorf("owned: %+v %v", got, err)
+	}
+	got, _ = a.Lookup(context.Background(), "nope.example", dns.TypeA)
+	if got.Rcode != "NXDOMAIN" || len(got.Values) != 0 {
+		t.Errorf("missing: %+v", got)
+	}
+	got, _ = a.Lookup(context.Background(), "example.org", dns.TypeA)
+	if got.Result != resultForwarded || got.Values[0] != "192.0.2.1" {
+		t.Errorf("forwarded: %+v", got)
+	}
+	if _, err := new(App).Lookup(context.Background(), "x", dns.TypeA); err == nil {
+		t.Error("unprovisioned app answered")
+	}
+}

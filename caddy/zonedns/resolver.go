@@ -90,7 +90,9 @@ func (r *resolver) resolve(ctx context.Context, client netip.Addr, req *dns.Msg)
 	if !r.acl.allowed(client) {
 		return reply(req, dns.RcodeRefused), resultRefused
 	}
-	if !r.limiter.allow(client) {
+	// The agent's own checks come from loopback; only network clients
+	// are rate limited.
+	if !client.IsLoopback() && !r.limiter.allow(client) {
 		return reply(req, dns.RcodeRefused), resultLimited
 	}
 	if req.Opcode != dns.OpcodeQuery {
