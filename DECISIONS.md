@@ -10,9 +10,9 @@ the reason. Newest first.
   through it, port 53 only. One DNS implementation everywhere, one
   container less. It takes adm-dns's address 10.0.0.9 so ADMIN DHCP and
   the WireGuard clients' `DNS =` don't change.
-- **Only adm-agent has a VPN identity.** dmz-adm-agent, dev-agent and
-  srv-agent never open DNS connections to another zone; dmz-adm-agent in
-  particular only answers adm-agent and reaches DMZ apps' admin ports.
+- **Only adm-agent has a VPN identity.** dev-agent asks srv-agent
+  directly (DEV to SERVER is allowed); srv-agent and dmz-adm-agent only
+  answer. dmz-adm-agent otherwise only reaches DMZ apps' admin ports.
 - Supersedes the "adm-dns stays, as the resolver of ADMIN and VPN"
   point below.
 

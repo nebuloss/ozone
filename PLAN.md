@@ -56,8 +56,10 @@ central controller, nothing pushed from outside.
   dmz.           dev.          patapouf.club       Zeetim DNS for its zones)
 ```
 
-dmz-adm-agent, dev-agent and srv-agent never open a connection to another
-zone for DNS; they only answer. Only adm-agent holds a VPN identity.
+DNS queries only go to less trusted zones: adm-agent asks dmz-adm-agent,
+dev-agent and srv-agent (through its VPN peer); dev-agent asks srv-agent
+(DEV to SERVER is allowed); srv-agent and dmz-adm-agent only answer. Only
+adm-agent holds a VPN identity.
 
 ### DNS: who answers what
 
