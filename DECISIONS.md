@@ -5,6 +5,9 @@ the reason. Newest first.
 
 ## 2026-11-27: adm-agent resolves for ADMIN and VPN, adm-dns retired
 
+- **DNS follows the firewall**: a zone resolves another zone's names only
+  if it may reach that zone, over the same path. Every forwarder in the
+  plan follows an existing allow rule.
 - **adm-agent is the resolver**, not adm-dns: it holds the Management VPN
   peer (10.0.40.2) and reaches dmz-adm-agent, dev-agent and srv-agent
   through it, port 53 only. One DNS implementation everywhere, one

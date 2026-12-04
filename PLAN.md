@@ -63,6 +63,13 @@ adm-agent holds a VPN identity.
 
 ### DNS: who answers what
 
+**The rule: DNS follows the firewall.** A zone resolves another zone's
+names exactly when it may reach that zone, and the query takes the same
+path as the traffic would: DEV asks SERVER because DEV may reach SERVER;
+ADMIN and VPN names are resolved through the VPN, which may reach
+everything; nothing asks a more trusted zone. Adding a forwarder never
+opens a new path, it only follows one that exists.
+
 Every resolver sends each suffix straight to its owner; the most specific
 suffix wins.
 
