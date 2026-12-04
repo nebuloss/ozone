@@ -20,6 +20,9 @@ dns:
   records:
     # Zeetim's office LAN isn't reachable through the tunnel: use the public address.
     - {name: hermes.insia.net, type: A, value: 51.159.88.242}
+certificates:
+  # Certimate's files, bind-mounted read-only from pve /rpool/certs/admin.
+  - {name: admin, cert: /certs/admin/fullchain.pem, key: /certs/admin/privkey.pem}
 sites:
-  - {name: pve.admin.patapouf.club, upstream: "https://10.0.0.2:8006", tls_insecure_upstream: true}
-  - {name: unifi.admin.patapouf.club, upstream: "https://10.0.0.3:11443", tls_insecure_upstream: true}
+  - {name: pve.admin.patapouf.club, upstream: "https://10.0.0.2:8006", certificate: admin, tls_insecure_upstream: true}
+  - {name: unifi.admin.patapouf.club, upstream: "https://10.0.0.3:11443", certificate: admin, tls_insecure_upstream: true}

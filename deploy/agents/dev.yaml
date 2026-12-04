@@ -15,5 +15,8 @@ dns:
     - {proto: tls, addr: "9.9.9.9:853", server_name: dns.quad9.net}
   records:
     - {name: hermes.insia.net, type: A, value: 51.159.88.242}
+certificates:
+  # Certimate's files, bind-mounted read-only from pve /rpool/certs/dev.
+  - {name: dev, cert: /certs/dev/fullchain.pem, key: /certs/dev/privkey.pem}
 sites:
-  - {name: forgejo.dev.patapouf.club, upstream: "http://10.0.50.7:3000"}
+  - {name: forgejo.dev.patapouf.club, upstream: "http://10.0.50.7:3000", certificate: dev}

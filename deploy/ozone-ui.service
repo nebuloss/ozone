@@ -1,0 +1,38 @@
+[Unit]
+Description=ozone web UI (sites and certificates of this agent)
+Documentation=https://github.com/nebuloss/ozone
+After=ozone.service
+Wants=ozone.service
+# Set the account first: ozone passwd
+ConditionPathExists=/etc/ozone/ui.passwd
+
+[Service]
+User=ozone
+Group=ozone
+# Local only: publish it as one of the agent's own sites, with HTTPS, e.g.
+#   - {name: ozone.dev.patapouf.club, upstream: "http://127.0.0.1:2080", certificate: dev}
+ExecStart=/usr/local/bin/ozone ui --listen 127.0.0.1:2080
+Restart=on-failure
+RestartSec=2s
+
+# Writes /var/lib/ozone/managed.yaml; reads config.yaml and the certificates.
+StateDirectory=ozone
+StateDirectoryMode=0700
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+ReadOnlyPaths=-/certs
+
+[Install]
+WantedBy=multi-user.target

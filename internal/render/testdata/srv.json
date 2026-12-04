@@ -11,7 +11,8 @@
   "apps": {
     "certwatch": {
       "paths": [
-        "/certs"
+        "/certs/home/fullchain.pem",
+        "/certs/home/privkey.pem"
       ]
     },
     "http": {
@@ -113,7 +114,18 @@
             }
           ],
           "tls_connection_policies": [
-            {}
+            {
+              "certificate_selection": {
+                "any_tag": [
+                  "ozone:home"
+                ]
+              },
+              "match": {
+                "sni": [
+                  "vault.patapouf.club"
+                ]
+              }
+            }
           ]
         }
       }
@@ -122,8 +134,11 @@
       "certificates": {
         "load_files": [
           {
-            "certificate": "/certs/fullchain.pem",
-            "key": "/certs/privkey.pem"
+            "certificate": "/certs/home/fullchain.pem",
+            "key": "/certs/home/privkey.pem",
+            "tags": [
+              "ozone:home"
+            ]
           }
         ]
       }

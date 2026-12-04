@@ -1,6 +1,14 @@
-// Package agentcfg holds an agent's own configuration, agent.yaml: the
-// zones it serves, its DNS and its sites, parsed strictly and validated
-// before anything is rendered.
+// Package agentcfg holds an agent's configuration, from two files:
+//
+//   - config.yaml, written by hand (or by provisioning): the agent itself,
+//     its zones and DNS, and the sites and certificates that must always
+//     be there. The web UI shows them locked: never edited or removed.
+//   - managed.yaml, written by the web UI: the sites and certificates
+//     added there, freely edited.
+//
+// Both are parsed strictly, merged, and validated as one before anything
+// is rendered. A certificate is a name and the paths of its files on the
+// agent; ozone only uses certificates, never issues them.
 package agentcfg
 
 import (
@@ -17,8 +25,20 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// DefaultPath is where the agent reads its configuration.
-const DefaultPath = "/etc/ozone/agent.yaml"
+// Default locations.
+const (
+	DefaultConfig  = "/etc/ozone/config.yaml"
+	DefaultManaged = "/var/lib/ozone/managed.yaml"
+)
+
+// Paths are the two files an agent's configuration comes from.
+type Paths struct {
+	Config  string // locked
+	Managed string // edited by the UI; may not exist
+}
+
+// DefaultPaths are the files ozone.service and the UI use.
+var DefaultPaths = Paths{Config: DefaultConfig, Managed: DefaultManaged}
 
 // DNS modes of a zone.
 const (
@@ -27,15 +47,13 @@ const (
 	DNSNone          = "none"          // no DNS for the zone
 )
 
-// Config is agent.yaml.
+// Config is the merged configuration.
 type Config struct {
 	// Name identifies the agent in logs and status output.
 	Name string `yaml:"name"`
 	// Address is where the sites are served, and the address their DNS
 	// names resolve to.
 	Address string `yaml:"address"`
-	// Certs holds fullchain.pem and privkey.pem. Default /certs.
-	Certs string `yaml:"certs,omitempty"`
 	// AdminListen is Caddy's local admin endpoint. Default
 	// localhost:2019. It is never exposed.
 	AdminListen string `yaml:"admin_listen,omitempty"`
@@ -44,8 +62,26 @@ type Config struct {
 	ProxyProtocol []string `yaml:"proxy_protocol,omitempty"`
 	Zones         []Zone   `yaml:"zones"`
 	// DNS configures the resolver; absent when the agent serves no DNS.
-	DNS   *DNS    `yaml:"dns,omitempty"`
-	Sites []*Site `yaml:"sites"`
+	DNS *DNS `yaml:"dns,omitempty"`
+	// Certificates the sites can use.
+	Certificates []*Certificate `yaml:"certificates,omitempty"`
+	Sites        []*Site        `yaml:"sites"`
+}
+
+// Managed is managed.yaml: what the UI adds.
+type Managed struct {
+	Certificates []*Certificate `yaml:"certificates,omitempty"`
+	Sites        []*Site        `yaml:"sites,omitempty"`
+}
+
+// Certificate is a named pair of files on the agent: the certificate
+// chain and its key (e.g. Certimate's fullchain.pem and privkey.pem).
+type Certificate struct {
+	Name string `yaml:"name"`
+	Cert string `yaml:"cert"`
+	Key  string `yaml:"key"`
+	// Locked is set for entries from config.yaml.
+	Locked bool `yaml:"-"`
 }
 
 // Zone is a suffix the agent serves.
@@ -99,39 +135,145 @@ type Record struct {
 type Site struct {
 	Name     string `yaml:"name"`
 	Upstream string `yaml:"upstream"`
+	// Certificate names the certificate for HTTPS. Empty: the site is
+	// served over plain HTTP only.
+	Certificate string `yaml:"certificate,omitempty"`
 	// TLSInsecureUpstream skips verifying an https upstream's certificate.
 	TLSInsecureUpstream bool `yaml:"tls_insecure_upstream,omitempty"`
 	// WebsocketUpstream receives the requests that upgrade to a websocket.
 	WebsocketUpstream string `yaml:"websocket_upstream,omitempty"`
 	// ShortName also answers http://<first label>/ with a redirect.
 	ShortName bool `yaml:"short_name,omitempty"`
+	// Locked is set for entries from config.yaml.
+	Locked bool `yaml:"-"`
 }
 
-// Load reads and validates the file at path.
-func Load(path string) (*Config, error) {
+// HTTPS reports whether the site is served over HTTPS.
+func (s *Site) HTTPS() bool { return s.Certificate != "" }
+
+// Load reads both files, merges and validates them. A missing managed
+// file is an empty one.
+func Load(p Paths) (*Config, error) {
+	c, err := readConfig(p.Config)
+	if err != nil {
+		return nil, err
+	}
+	m, err := ReadManaged(p.Managed)
+	if err != nil {
+		return nil, err
+	}
+	c.Merge(m)
+	c.normalize()
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func readConfig(path string) (*Config, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	c, err := Parse(f)
-	if err != nil {
-		return nil, fmt.Errorf("%s:\n%w", path, err)
+	var c Config
+	if err := decode(f, &c); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return c, nil
+	for _, x := range c.Certificates {
+		if x != nil {
+			x.Locked = true
+		}
+	}
+	for _, x := range c.Sites {
+		if x != nil {
+			x.Locked = true
+		}
+	}
+	return &c, nil
 }
 
-// Parse reads agent.yaml strictly (unknown fields are errors), applies the
-// defaults and validates the result.
-func Parse(r io.Reader) (*Config, error) {
+// ReadManaged reads managed.yaml; a missing file is empty.
+func ReadManaged(path string) (*Managed, error) {
+	var m Managed
+	if path == "" {
+		return &m, nil
+	}
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return &m, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if err := decode(f, &m); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &m, nil
+}
+
+func decode(r io.Reader, v any) error {
 	dec := yaml.NewDecoder(r)
 	dec.KnownFields(true)
+	err := dec.Decode(v)
+	if errors.Is(err, io.EOF) {
+		return io.EOF
+	}
+	return err
+}
+
+// Merge appends the managed entries (unlocked) to c.
+func (c *Config) Merge(m *Managed) {
+	for _, x := range m.Certificates {
+		if x != nil {
+			x.Locked = false
+			c.Certificates = append(c.Certificates, x)
+		}
+	}
+	for _, x := range m.Sites {
+		if x != nil {
+			x.Locked = false
+			c.Sites = append(c.Sites, x)
+		}
+	}
+}
+
+// Managed returns the unlocked entries, as managed.yaml holds them.
+func (c *Config) Managed() *Managed {
+	m := &Managed{}
+	for _, x := range c.Certificates {
+		if !x.Locked {
+			m.Certificates = append(m.Certificates, x)
+		}
+	}
+	for _, x := range c.Sites {
+		if !x.Locked {
+			m.Sites = append(m.Sites, x)
+		}
+	}
+	return m
+}
+
+// Parse reads a single config.yaml strictly (everything locked), applies
+// the defaults and validates it.
+func Parse(r io.Reader) (*Config, error) {
 	var c Config
-	if err := dec.Decode(&c); err != nil {
+	if err := decode(r, &c); err != nil {
 		if errors.Is(err, io.EOF) {
 			return nil, errors.New("empty file")
 		}
 		return nil, err
+	}
+	for _, x := range c.Certificates {
+		if x != nil {
+			x.Locked = true
+		}
+	}
+	for _, x := range c.Sites {
+		if x != nil {
+			x.Locked = true
+		}
 	}
 	c.normalize()
 	if err := c.Validate(); err != nil {
@@ -140,12 +282,32 @@ func Parse(r io.Reader) (*Config, error) {
 	return &c, nil
 }
 
-// Marshal writes c as YAML.
-func (c *Config) Marshal() ([]byte, error) {
+// Certificate returns the certificate called name.
+func (c *Config) Certificate(name string) *Certificate {
+	for _, x := range c.Certificates {
+		if x.Name == name {
+			return x
+		}
+	}
+	return nil
+}
+
+// Site returns the site called name.
+func (c *Config) Site(name string) *Site {
+	for _, x := range c.Sites {
+		if x.Name == name {
+			return x
+		}
+	}
+	return nil
+}
+
+// Marshal writes v (a Config or a Managed) as YAML.
+func Marshal(v any) ([]byte, error) {
 	var b bytes.Buffer
 	enc := yaml.NewEncoder(&b)
 	enc.SetIndent(2)
-	if err := enc.Encode(c); err != nil {
+	if err := enc.Encode(v); err != nil {
 		return nil, err
 	}
 	if err := enc.Close(); err != nil {
@@ -155,8 +317,12 @@ func (c *Config) Marshal() ([]byte, error) {
 }
 
 func (c *Config) normalize() {
-	if c.Certs == "" {
-		c.Certs = "/certs"
+	for _, x := range c.Certificates {
+		if x != nil {
+			x.Name = strings.TrimSpace(x.Name)
+			x.Cert = strings.TrimSpace(x.Cert)
+			x.Key = strings.TrimSpace(x.Key)
+		}
 	}
 	if c.AdminListen == "" {
 		c.AdminListen = "localhost:2019"
@@ -231,8 +397,22 @@ func (c *Config) Validate() error {
 	if ip, err := netip.ParseAddr(c.Address); err != nil || ip.Zone() != "" {
 		bad("address %q is not an IP address", c.Address)
 	}
-	if !strings.HasPrefix(c.Certs, "/") {
-		bad("certs %q must be an absolute path", c.Certs)
+	certs := map[string]bool{}
+	for i, x := range c.Certificates {
+		if x == nil {
+			bad("certificates[%d]: empty", i)
+			continue
+		}
+		if !validCertName(x.Name) {
+			bad("certificate %q: name must be letters, digits, '-' or '.'", x.Name)
+		}
+		if certs[x.Name] {
+			bad("certificate %s: %s", x.Name, already(x.Locked))
+		}
+		certs[x.Name] = true
+		if !strings.HasPrefix(x.Cert, "/") || !strings.HasPrefix(x.Key, "/") {
+			bad("certificate %s: cert and key must be absolute paths", x.Name)
+		}
 	}
 	for _, p := range c.ProxyProtocol {
 		if !validPrefix(p) {
@@ -280,7 +460,7 @@ func (c *Config) Validate() error {
 			continue
 		}
 		if names[s.Name] {
-			bad("%s: listed twice", where)
+			bad("%s: %s", where, already(s.Locked))
 		}
 		names[s.Name] = true
 		if _, ok := c.ZoneOf(s.Name); !ok {
@@ -293,6 +473,9 @@ func (c *Config) Validate() error {
 			if err := checkUpstream(s.WebsocketUpstream); err != nil {
 				bad("%s: websocket_upstream: %v", where, err)
 			}
+		}
+		if s.Certificate != "" && !certs[s.Certificate] {
+			bad("%s: unknown certificate %q", where, s.Certificate)
 		}
 		if s.TLSInsecureUpstream && !strings.HasPrefix(s.Upstream, "https://") {
 			bad("%s: tls_insecure_upstream needs an https upstream", where)
@@ -362,6 +545,26 @@ func (c *Config) validateDNS(bad func(string, ...any)) {
 			bad("dns.records[%d]: type %q (want A, AAAA or CNAME)", i, r.Type)
 		}
 	}
+}
+
+// already explains a duplicate: a second entry with the same name.
+func already(locked bool) string {
+	if locked {
+		return "listed twice in config.yaml"
+	}
+	return "already exists (maybe locked in config.yaml)"
+}
+
+func validCertName(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '.' || r == '_') {
+			return false
+		}
+	}
+	return !strings.Contains(s, "..")
 }
 
 func checkUpstream(s string) error {

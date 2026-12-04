@@ -14,16 +14,16 @@ import (
 )
 
 func init() {
-	register("check", "Validate agent.yaml",
-		"Validates agent.yaml and renders the Caddy config, without touching the running agent.",
-		func(ctx context.Context, path string) error { return agentcmd.Check(path, os.Stdout) })
-	register("apply", "Validate agent.yaml and load it into the running agent",
-		"Validates agent.yaml, renders it and loads it through the local admin endpoint. Caddy applies it whole or keeps the running config.",
-		func(ctx context.Context, path string) error { return agentcmd.Apply(ctx, path, os.Stdout) })
+	register("check", "Validate the configuration",
+		"Validates config.yaml merged with managed.yaml and renders the Caddy config, without touching the running agent.",
+		func(ctx context.Context, p agentcfg.Paths) error { return agentcmd.Check(p, os.Stdout) })
+	register("apply", "Validate the configuration and load it into the running agent",
+		"Validates the configuration, renders it and loads it through the local admin endpoint. Caddy applies it whole or keeps the running config.",
+		func(ctx context.Context, p agentcfg.Paths) error { return agentcmd.Apply(ctx, p, os.Stdout) })
 	register("status", "Check what the agent serves",
-		"Checks, through the local admin endpoint, that the running config is agent.yaml's, that each site's name resolves to the agent, the certificate it serves and its expiry, and that upstreams and DNS forwarders are reachable. Exits 1 on any problem.",
-		func(ctx context.Context, path string) error {
-			n, err := agentcmd.Status(ctx, path, os.Stdout, time.Now())
+		"Checks, through the local admin endpoint, that the running config is the configuration's, that each site's name resolves to the agent, the certificate it serves and its expiry, and that upstreams and DNS forwarders are reachable. Exits 1 on any problem.",
+		func(ctx context.Context, p agentcfg.Paths) error {
+			n, err := agentcmd.Status(ctx, p, os.Stdout, time.Now())
 			if err == nil && n > 0 {
 				err = fmt.Errorf("%d problem(s)", n)
 			}
@@ -31,19 +31,22 @@ func init() {
 		})
 }
 
-func register(name, short, long string, run func(ctx context.Context, path string) error) {
+func register(name, short, long string, run func(ctx context.Context, p agentcfg.Paths) error) {
 	caddycmd.RegisterCommand(caddycmd.Command{
 		Name:  name,
-		Usage: "[--config <agent.yaml>]",
+		Usage: "[--config <config.yaml>] [--managed <managed.yaml>]",
 		Short: short,
 		Long:  long,
 		CobraFunc: func(cmd *cobra.Command) {
-			cmd.Flags().StringP("config", "c", agentcfg.DefaultPath, "the agent's configuration file")
+			cmd.Flags().StringP("config", "c", agentcfg.DefaultConfig, "the agent's configuration (locked entries)")
+			cmd.Flags().StringP("managed", "m", agentcfg.DefaultManaged, "the web UI's entries (\"\" for none)")
 			cmd.RunE = func(cmd *cobra.Command, _ []string) error {
-				path, _ := cmd.Flags().GetString("config")
+				var p agentcfg.Paths
+				p.Config, _ = cmd.Flags().GetString("config")
+				p.Managed, _ = cmd.Flags().GetString("managed")
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 				defer cancel()
-				return run(ctx, path)
+				return run(ctx, p)
 			}
 		},
 	})

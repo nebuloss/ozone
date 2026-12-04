@@ -134,30 +134,30 @@ start_agent() { # start_agent NAME: as ozone.service does
 	pids+=($!)
 	last_pid=$!
 }
-oz() { "$OZONE" "$1" --config "$T/$2.yaml"; } # oz COMMAND AGENT
+oz() { "$OZONE" "$1" --config "$T/$2.yaml" --managed "$T/$2.managed.yaml"; } # oz COMMAND AGENT
 
 write_srv() { # write_srv [EXTRA-SITE]
 	cat >"$T/srv.yaml" <<EOF
 name: srv
 address: 127.0.0.2
-certs: $T/certs/srv
 admin_listen: 127.0.0.2:2019
 zones:
   - {suffix: stage.test, dns: authoritative}
 dns:
   allow: [127.0.0.0/8]
+certificates:
+  - {name: srv, cert: $T/certs/srv/fullchain.pem, key: $T/certs/srv/privkey.pem}
 sites:
-  - {name: app.stage.test, upstream: "http://127.0.0.1:9000", short_name: true}
-  - {name: down.stage.test, upstream: "http://127.0.0.1:9001"}
+  - {name: app.stage.test, upstream: "http://127.0.0.1:9000", certificate: srv, short_name: true}
+  - {name: down.stage.test, upstream: "http://127.0.0.1:9001", certificate: srv}
 EOF
 	if [ -n "${1:-}" ]; then
-		echo "  - {name: $1, upstream: \"http://127.0.0.1:9000\"}" >>"$T/srv.yaml"
+		echo "  - {name: $1, upstream: \"http://127.0.0.1:9000\", certificate: srv}" >>"$T/srv.yaml"
 	fi
 }
 cat >"$T/adm.yaml" <<EOF
 name: adm
 address: 127.0.0.3
-certs: $T/certs/adm
 admin_listen: 127.0.0.3:2019
 zones:
   - {suffix: admin.test, dns: authoritative}
@@ -169,8 +169,10 @@ dns:
     - {suffix: private.test, upstreams: [{addr: "127.0.0.1:5399"}], no_fallback: true}
   records:
     - {name: hermes.private.test, type: A, value: 192.0.2.10}
+certificates:
+  - {name: adm, cert: $T/certs/adm/fullchain.pem, key: $T/certs/adm/privkey.pem}
 sites:
-  - {name: ui.admin.test, upstream: "http://127.0.0.1:9000"}
+  - {name: ui.admin.test, upstream: "http://127.0.0.1:9000", certificate: adm}
 EOF
 
 step "setup"
@@ -181,8 +183,8 @@ pids+=($!)
 new_cert srv 30
 new_cert adm 30
 write_srv
-check "srv agent.yaml validates" oz check srv
-check "adm agent.yaml validates" oz check adm
+check "srv config validates" oz check srv
+check "adm config validates" oz check adm
 # Each starts empty with the default local admin endpoint, gets its file,
 # and moves its admin endpoint to its own address: one at a time.
 start_agent srv
@@ -215,7 +217,7 @@ check "sites are served on the agent's address only" expect_http "https://app.st
 step "status"
 check "srv: only the dead upstream" expect_out "1 problem(s)" oz status srv
 check "  which is down.stage.test" expect_out "FAIL down.stage.test: upstream 127.0.0.1:9001 unreachable" oz status srv
-check "  certificate read from the agent" expect_out "ok   app.stage.test: certificate valid until $(cert_day srv)" oz status srv
+check "  certificate read from the agent" expect_out "ok   app.stage.test: certificate srv valid until $(cert_day srv)" oz status srv
 check "adm: only the dead private forwarder" expect_out "1 problem(s)" oz status adm
 check "  forwarder to srv reachable" expect_out "ok   forwarder stage.test 127.0.0.2:53 reachable" oz status adm
 
@@ -227,6 +229,36 @@ check "apply" expect_out "applied" oz apply srv
 # Forwarded answers aren't cached: no wait, even right after a NXDOMAIN.
 check "the new name resolves through adm at once" expect_dns 127.0.0.4 new.stage.test "NOERROR 127.0.0.2"
 check "the new site is served" https new.stage.test 127.0.0.2 "hello from upstream" srv
+
+step "web UI"
+# As an operator would: an account, the UI on srv, a site added with a
+# certificate picked from the list, another one left on plain HTTP.
+check "ozone passwd writes the account" bash -c "echo 'staging password 1' | '$OZONE' passwd --user admin --password-file '$T/ui.passwd'"
+"$OZONE" ui --listen 127.0.0.2:2080 --config "$T/srv.yaml" --managed "$T/srv.managed.yaml" \
+	--password-file "$T/ui.passwd" --insecure-cookie >>"$T/ui.log" 2>&1 &
+pids+=($!)
+UI=http://127.0.0.2:2080
+uicurl() { curl -s --max-time 30 -b "$T/jar" -c "$T/jar" "$@"; }
+csrf() { uicurl "$UI/sites" | sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' | head -n 1; }
+check "the UI asks for a login" retry 20 expect_http "$UI/sites" "303 $UI/login"
+check "a wrong password is refused" expect_http "$UI/login" "401" -d user=admin -d "password=not the password"
+check "log in" expect_http "$UI/login" "303 $UI/" -c "$T/jar" -d user=admin -d "password=staging password 1"
+check "the certificate is offered with what it covers" expect_out '<option value="srv">srv: *.stage.test, *.admin.test' uicurl "$UI/sites/edit"
+check "a certificate that doesn't cover the name is refused" expect_out "covers *.stage.test, *.admin.test, not added.example.org" \
+	uicurl "$UI/sites/save" -d "csrf=$(csrf)" -d name=added.example.org -d upstream=http://127.0.0.1:9000 -d certificate=srv
+check "add a site with HTTPS on" expect_http "$UI/sites/save" "303 $UI/sites" -b "$T/jar" \
+	-d "csrf=$(csrf)" -d name=added.stage.test -d upstream=http://127.0.0.1:9000 -d certificate=srv
+check "add a site on plain HTTP" expect_http "$UI/sites/save" "303 $UI/sites" -b "$T/jar" \
+	-d "csrf=$(csrf)" -d name=plain.stage.test -d upstream=http://127.0.0.1:9000
+check "  served over HTTPS with the picked certificate" https added.stage.test 127.0.0.2 "hello from upstream" srv
+check "  its name resolves through adm at once" expect_dns 127.0.0.4 added.stage.test "NOERROR 127.0.0.2"
+check "  the plain site is served over HTTP, not redirected" expect_http "http://127.0.0.2/" "hello from upstream" -H "Host: plain.stage.test"
+check "  written to managed.yaml, config.yaml untouched" bash -c "grep -q added.stage.test '$T/srv.managed.yaml' && ! grep -q added.stage.test '$T/srv.yaml'"
+check "  the locked sites can't be removed" expect_out "locked in config.yaml" \
+	uicurl -L "$UI/sites/delete" -d "csrf=$(csrf)" -d name=app.stage.test
+check "  status agrees with what runs" expect_out "1 problem(s)" oz status srv
+check "remove the plain site" expect_http "$UI/sites/delete" "303 $UI/sites" -b "$T/jar" -d "csrf=$(csrf)" -d name=plain.stage.test
+check "  gone from DNS" expect_dns 127.0.0.2 plain.stage.test "NXDOMAIN "
 
 step "DNS during reloads"
 python3 - >"$T/load" <<'EOF' &
@@ -261,7 +293,7 @@ old_day=$(cert_day srv)
 new_cert srv 90
 new_day=$(cert_day srv)
 check "srv's certificate files replaced ($old_day -> $new_day)" test "$old_day" != "$new_day"
-check "certwatch reloads, the new certificate is served" retry 30 expect_out "ok   app.stage.test: certificate valid until $new_day" oz status srv
+check "certwatch reloads, the new certificate is served" retry 30 expect_out "ok   app.stage.test: certificate srv valid until $new_day" oz status srv
 check "  verified by a client trusting only the new one" https app.stage.test 127.0.0.2 "hello from upstream" srv
 
 step "restart"

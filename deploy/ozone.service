@@ -8,14 +8,15 @@ Wants=network-online.target
 Type=notify
 User=ozone
 Group=ozone
-# --resume: start on the last config the controller pushed (Caddy autosaves
-# it), so the agent serves its zone after a reboot even with the controller
-# down. With no saved config it starts empty, admin API on localhost only.
+# --resume: start on the last applied config (Caddy autosaves it), so the
+# agent serves its zone after a reboot before anything is applied. With no
+# saved config it starts empty, admin API on localhost only.
 ExecStart=/usr/local/bin/ozone run --resume
-# agent.yaml is the source of truth: after a restart, apply it if it
-# changed (a no-op otherwise). If it doesn't validate, the agent keeps
-# running its last config and `ozone check` says why.
-ExecStartPost=-/usr/local/bin/ozone apply --config /etc/ozone/agent.yaml
+# /etc/ozone/config.yaml and the UI's /var/lib/ozone/managed.yaml are the
+# source of truth: after a restart, apply them if they changed (a no-op
+# otherwise). If they don't validate, the agent keeps running its last
+# config and `ozone check` says why.
+ExecStartPost=-/usr/local/bin/ozone apply
 TimeoutStopSec=10s
 Restart=on-failure
 RestartSec=2s

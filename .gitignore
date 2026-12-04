@@ -2,8 +2,9 @@
 /dist/
 /ozone
 
-# A real agent.yaml describes the network; only deploy/agents/ is tracked.
-/agent.yaml
+# A real config.yaml describes the network; only deploy/agents/ is tracked.
+/config.yaml
+/managed.yaml
 
 # Keys and certificates never belong in git.
 *.key

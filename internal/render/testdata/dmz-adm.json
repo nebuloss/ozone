@@ -11,7 +11,8 @@
   "apps": {
     "certwatch": {
       "paths": [
-        "/certs"
+        "/certs/dmz-admin/fullchain.pem",
+        "/certs/dmz-admin/privkey.pem"
       ]
     },
     "http": {
@@ -86,7 +87,18 @@
             }
           ],
           "tls_connection_policies": [
-            {}
+            {
+              "certificate_selection": {
+                "any_tag": [
+                  "ozone:dmz-admin"
+                ]
+              },
+              "match": {
+                "sni": [
+                  "cafard.dmz.patapouf.club"
+                ]
+              }
+            }
           ]
         }
       }
@@ -95,8 +107,11 @@
       "certificates": {
         "load_files": [
           {
-            "certificate": "/certs/fullchain.pem",
-            "key": "/certs/privkey.pem"
+            "certificate": "/certs/dmz-admin/fullchain.pem",
+            "key": "/certs/dmz-admin/privkey.pem",
+            "tags": [
+              "ozone:dmz-admin"
+            ]
           }
         ]
       }

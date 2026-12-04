@@ -1,12 +1,12 @@
 // Package agentcmd implements the agent's own commands, added to Caddy's
 // command line in cmd/ozone:
 //
-//	ozone check   validate agent.yaml and render it
+//	ozone check   validate the configuration and render it
 //	ozone apply   validate, render and load it into the running agent
 //	ozone status  check what the agent actually serves
 //
-// All of them read /etc/ozone/agent.yaml unless --config says otherwise,
-// and talk to Caddy through its local admin endpoint only.
+// The configuration is config.yaml (locked) merged with managed.yaml (the
+// web UI's). Caddy is reached through its local admin endpoint only.
 package agentcmd
 
 import (
@@ -35,9 +35,9 @@ const DefaultAdminListen = "localhost:2019"
 // ExpiryWarning is how close to expiry a certificate is reported.
 const ExpiryWarning = 14 * 24 * time.Hour
 
-// Check validates the file at path and renders it.
-func Check(path string, out io.Writer) error {
-	c, err := agentcfg.Load(path)
+// Check validates the configuration and renders it.
+func Check(p agentcfg.Paths, out io.Writer) error {
+	c, err := agentcfg.Load(p)
 	if err != nil {
 		return err
 	}
@@ -48,17 +48,22 @@ func Check(path string, out io.Writer) error {
 	if c.DNS != nil {
 		dns = fmt.Sprintf("DNS on %s, %d forwarder(s)", strings.Join(c.DNS.Listen, ", "), len(c.DNS.Forwarders))
 	}
-	fmt.Fprintf(out, "%s: agent %s at %s, %d zone(s), %d site(s), %s: valid\n", path, c.Name, c.Address, len(c.Zones), len(c.Sites), dns)
+	fmt.Fprintf(out, "%s: agent %s at %s, %d zone(s), %d site(s), %d certificate(s), %s: valid\n", p.Config, c.Name, c.Address, len(c.Zones), len(c.Sites), len(c.Certificates), dns)
 	return nil
 }
 
-// Apply validates the file at path, renders it and loads it into the
+// Apply validates the configuration, renders it and loads it into the
 // running agent. Caddy applies it whole or keeps the running config.
-func Apply(ctx context.Context, path string, out io.Writer) error {
-	c, err := agentcfg.Load(path)
+func Apply(ctx context.Context, p agentcfg.Paths, out io.Writer) error {
+	c, err := agentcfg.Load(p)
 	if err != nil {
 		return err
 	}
+	return ApplyConfig(ctx, c, out)
+}
+
+// ApplyConfig renders c and loads it into the running agent.
+func ApplyConfig(ctx context.Context, c *agentcfg.Config, out io.Writer) error {
 	cfg, err := render.Agent(c)
 	if err != nil {
 		return err
@@ -74,21 +79,21 @@ func Apply(ctx context.Context, path string, out io.Writer) error {
 	}
 	if err == nil {
 		if same, _ := sameJSON(running, cfg); same {
-			fmt.Fprintf(out, "agent %s: already running %s\n", c.Name, path)
+			fmt.Fprintf(out, "agent %s: already running this configuration\n", c.Name)
 			return nil
 		}
 	}
 	if err := a.post(ctx, "/load", cfg); err != nil {
 		return fmt.Errorf("loading the config: %w", err)
 	}
-	fmt.Fprintf(out, "agent %s: applied %s (%d site(s))\n", c.Name, path, len(c.Sites))
+	fmt.Fprintf(out, "agent %s: applied (%d site(s))\n", c.Name, len(c.Sites))
 	return nil
 }
 
 // Status runs the agent's checks and prints one line per check. It
 // returns the number of problems.
-func Status(ctx context.Context, path string, out io.Writer, now time.Time) (int, error) {
-	c, err := agentcfg.Load(path)
+func Status(ctx context.Context, p agentcfg.Paths, out io.Writer, now time.Time) (int, error) {
+	c, err := agentcfg.Load(p)
 	if err != nil {
 		return 0, err
 	}
@@ -114,9 +119,9 @@ func Status(ctx context.Context, path string, out io.Writer, now time.Time) (int
 		return problems, nil
 	}
 	if same, _ := sameJSON(running, want); same {
-		line(true, "agent %s: running %s", c.Name, path)
+		line(true, "agent %s: running its configuration", c.Name)
 	} else {
-		line(false, "agent %s: %s changed and isn't applied (run ozone apply)", c.Name, path)
+		line(false, "agent %s: configuration changed and isn't applied (run ozone apply)", c.Name)
 	}
 
 	qtype := "A"
@@ -140,25 +145,10 @@ func Status(ctx context.Context, path string, out io.Writer, now time.Time) (int
 			}
 		}
 
-		var cert struct {
-			DNSNames []string  `json:"dns_names"`
-			NotAfter time.Time `json:"not_after"`
-			Covers   bool      `json:"covers"`
-			Error    string    `json:"error"`
-		}
-		switch err := a.getJSON(ctx, "/ozone/certificate?"+url.Values{"sni": {s.Name}, "addr": {https}}.Encode(), &cert); {
-		case err != nil:
-			line(false, "%s: certificate: %v", s.Name, err)
-		case cert.Error != "":
-			line(false, "%s: certificate not served: %s", s.Name, cert.Error)
-		case !cert.Covers:
-			line(false, "%s: certificate doesn't cover it (covers %v)", s.Name, cert.DNSNames)
-		case cert.NotAfter.Before(now):
-			line(false, "%s: certificate expired on %s", s.Name, cert.NotAfter.Format(time.DateOnly))
-		case cert.NotAfter.Sub(now) < ExpiryWarning:
-			line(false, "%s: certificate expires on %s", s.Name, cert.NotAfter.Format(time.DateOnly))
-		default:
-			line(true, "%s: certificate valid until %s", s.Name, cert.NotAfter.Format(time.DateOnly))
+		if !s.HTTPS() {
+			fmt.Fprintf(out, "     %s: plain HTTP, no certificate\n", s.Name)
+		} else {
+			siteCert(ctx, a, line, s, https, now)
 		}
 
 		for _, u := range []string{s.Upstream, s.WebsocketUpstream} {
@@ -167,7 +157,34 @@ func Status(ctx context.Context, path string, out io.Writer, now time.Time) (int
 			}
 		}
 	}
+	return finish(ctx, a, c, line, out, &problems)
+}
 
+// siteCert checks the certificate served for the site.
+func siteCert(ctx context.Context, a *admin, line func(bool, string, ...any), s *agentcfg.Site, https string, now time.Time) {
+	var cert struct {
+		DNSNames []string  `json:"dns_names"`
+		NotAfter time.Time `json:"not_after"`
+		Covers   bool      `json:"covers"`
+		Error    string    `json:"error"`
+	}
+	switch err := a.getJSON(ctx, "/ozone/certificate?"+url.Values{"sni": {s.Name}, "addr": {https}}.Encode(), &cert); {
+	case err != nil:
+		line(false, "%s: certificate: %v", s.Name, err)
+	case cert.Error != "":
+		line(false, "%s: certificate not served: %s", s.Name, cert.Error)
+	case !cert.Covers:
+		line(false, "%s: certificate doesn't cover it (covers %v)", s.Name, cert.DNSNames)
+	case cert.NotAfter.Before(now):
+		line(false, "%s: certificate expired on %s", s.Name, cert.NotAfter.Format(time.DateOnly))
+	case cert.NotAfter.Sub(now) < ExpiryWarning:
+		line(false, "%s: certificate expires on %s", s.Name, cert.NotAfter.Format(time.DateOnly))
+	default:
+		line(true, "%s: certificate %s valid until %s", s.Name, s.Certificate, cert.NotAfter.Format(time.DateOnly))
+	}
+}
+
+func finish(ctx context.Context, a *admin, c *agentcfg.Config, line func(bool, string, ...any), out io.Writer, problems *int) (int, error) {
 	if c.DNS != nil {
 		for _, f := range c.DNS.Forwarders {
 			for _, u := range f.Upstreams {
@@ -195,8 +212,8 @@ func Status(ctx context.Context, path string, out io.Writer, now time.Time) (int
 			fmt.Fprintf(out, "     DNS queries since start: %s\n", strings.Join(parts, ", "))
 		}
 	}
-	fmt.Fprintf(out, "%d problem(s)\n", problems)
-	return problems, nil
+	fmt.Fprintf(out, "%d problem(s)\n", *problems)
+	return *problems, nil
 }
 
 func dial(ctx context.Context, a *admin, line func(bool, string, ...any), what, addr string) {

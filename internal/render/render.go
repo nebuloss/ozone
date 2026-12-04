@@ -1,6 +1,7 @@
-// Package render turns an agent's agent.yaml into its Caddy JSON config:
-// the http app (sites, websockets, short-name redirects), the tls app
-// (Certimate's files), zonedns and certwatch.
+// Package render turns an agent's configuration into its Caddy JSON
+// config: the http app (sites, websockets, short-name redirects), the tls
+// app (each named certificate, chosen per site by SNI), zonedns and
+// certwatch.
 //
 // The output is deterministic: the same file always renders to the same
 // bytes.
@@ -11,7 +12,6 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
-	"path"
 	"sort"
 	"strings"
 
@@ -22,83 +22,108 @@ type obj = map[string]any
 
 // Agent renders the full Caddy config of the agent c describes.
 func Agent(c *agentcfg.Config) ([]byte, error) {
-	apps := obj{
-		"tls": obj{
-			"certificates": obj{
-				"load_files": []obj{{
-					"certificate": path.Join(c.Certs, "fullchain.pem"),
-					"key":         path.Join(c.Certs, "privkey.pem"),
-				}},
-			},
-		},
-		"certwatch": obj{"paths": []string{c.Certs}},
+	apps := obj{}
+	certs := append([]*agentcfg.Certificate(nil), c.Certificates...)
+	sort.Slice(certs, func(i, j int) bool { return certs[i].Name < certs[j].Name })
+	if len(certs) > 0 {
+		var files []obj
+		var paths []string
+		for _, x := range certs {
+			files = append(files, obj{"certificate": x.Cert, "key": x.Key, "tags": []string{tag(x.Name)}})
+			paths = append(paths, x.Cert, x.Key)
+		}
+		apps["tls"] = obj{"certificates": obj{"load_files": files}}
+		apps["certwatch"] = obj{"paths": paths}
 	}
 	sites := append([]*agentcfg.Site(nil), c.Sites...)
 	sort.Slice(sites, func(i, j int) bool { return sites[i].Name < sites[j].Name })
 	if len(sites) > 0 {
-		apps["http"] = httpApp(c, sites)
+		apps["http"] = httpApp(c, certs, sites)
 	}
 	if c.DNS != nil {
 		apps["zonedns"] = dnsApp(c)
 	}
 	cfg := obj{
 		// Local only. certwatch and `run --resume` reload from the
-		// autosaved config, so it must persist.
-		// Its own address is the one allowed Host, so a non-default
-		// admin_listen is reachable too.
+		// autosaved config, so it must persist. Its own address is the one
+		// allowed Host, so a non-default admin_listen is reachable too.
 		"admin": obj{"listen": c.AdminListen, "origins": []string{c.AdminListen}, "config": obj{"persist": true}},
 		"apps":  apps,
 	}
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
-func httpApp(c *agentcfg.Config, sites []*agentcfg.Site) obj {
-	var routes, redirects []obj
-	names := make([]string, 0, len(sites))
+// tag is the Caddy certificate tag of a named certificate.
+func tag(name string) string { return "ozone:" + name }
+
+func httpApp(c *agentcfg.Config, certs []*agentcfg.Certificate, sites []*agentcfg.Site) obj {
+	var httpsRoutes, httpRoutes []obj
+	var toHTTPS []string
+	bySNI := map[string][]string{} // certificate -> its sites
 	for _, s := range sites {
-		names = append(names, s.Name)
-		routes = append(routes, obj{
+		route := obj{
 			"match":    []obj{{"host": []string{s.Name}}},
 			"handle":   []obj{{"handler": "subroute", "routes": siteRoutes(s)}},
 			"terminal": true,
-		})
+		}
+		scheme := "http"
+		if s.HTTPS() {
+			scheme = "https"
+			httpsRoutes = append(httpsRoutes, route)
+			toHTTPS = append(toHTTPS, s.Name)
+			bySNI[s.Certificate] = append(bySNI[s.Certificate], s.Name)
+		} else {
+			httpRoutes = append(httpRoutes, route)
+		}
 		if s.ShortName {
 			short, _, _ := strings.Cut(s.Name, ".")
-			redirects = append(redirects, redirect([]string{short}, "https://"+s.Name+"{http.request.uri}"))
+			httpRoutes = append(httpRoutes, redirect([]string{short}, scheme+"://"+s.Name+"{http.request.uri}"))
 		}
 	}
-	// Plain HTTP: short names go to their site, every site name to HTTPS.
-	redirects = append(redirects, redirect(names, "https://{http.request.host}{http.request.uri}"))
-
-	// Bound to the agent's address: an agent with a second address (adm-agent
-	// takes over adm-dns's) serves the sites on the first one only.
-	https := obj{
-		"listen":          []string{net.JoinHostPort(c.Address, "443")},
-		"routes":          routes,
-		"automatic_https": obj{"disable": true},
-		// The tls app holds one certificate; Caddy picks it by SNI.
-		"tls_connection_policies": []obj{{}},
+	// Plain HTTP: HTTPS sites redirect there; HTTP-only sites are served.
+	if len(toHTTPS) > 0 {
+		httpRoutes = append(httpRoutes, redirect(toHTTPS, "https://{http.request.host}{http.request.uri}"))
 	}
-	if len(c.ProxyProtocol) > 0 {
-		allow := make([]string, len(c.ProxyProtocol))
-		for i, p := range c.ProxyProtocol {
-			allow[i] = agentcfg.Prefix(p)
-		}
-		https["listener_wrappers"] = []obj{
-			{"wrapper": "proxy_protocol", "timeout": "5s", "allow": allow, "fallback_policy": "REJECT"},
-			{"wrapper": "tls"},
+	servers := obj{}
+	if len(httpRoutes) > 0 {
+		// Bound to the agent's address: an agent with a second address
+		// (adm-agent takes over adm-dns's) serves sites on the first only.
+		servers["http"] = obj{
+			"listen":          []string{net.JoinHostPort(c.Address, "80")},
+			"routes":          httpRoutes,
+			"automatic_https": obj{"disable": true},
 		}
 	}
-	return obj{
-		"servers": obj{
-			"https": https,
-			"http": obj{
-				"listen":          []string{net.JoinHostPort(c.Address, "80")},
-				"routes":          redirects,
-				"automatic_https": obj{"disable": true},
-			},
-		},
+	if len(httpsRoutes) > 0 {
+		// Each site gets the certificate it names, by SNI.
+		var policies []obj
+		for _, x := range certs {
+			if names := bySNI[x.Name]; len(names) > 0 {
+				policies = append(policies, obj{
+					"match":                 obj{"sni": names},
+					"certificate_selection": obj{"any_tag": []string{tag(x.Name)}},
+				})
+			}
+		}
+		https := obj{
+			"listen":                  []string{net.JoinHostPort(c.Address, "443")},
+			"routes":                  httpsRoutes,
+			"automatic_https":         obj{"disable": true},
+			"tls_connection_policies": policies,
+		}
+		if len(c.ProxyProtocol) > 0 {
+			allow := make([]string, len(c.ProxyProtocol))
+			for i, p := range c.ProxyProtocol {
+				allow[i] = agentcfg.Prefix(p)
+			}
+			https["listener_wrappers"] = []obj{
+				{"wrapper": "proxy_protocol", "timeout": "5s", "allow": allow, "fallback_policy": "REJECT"},
+				{"wrapper": "tls"},
+			}
+		}
+		servers["https"] = https
 	}
+	return obj{"servers": servers}
 }
 
 func redirect(hosts []string, location string) obj {

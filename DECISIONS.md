@@ -3,6 +3,38 @@
 Every deviation from PLAN.md, and every choice the plan leaves open, with
 the reason. Newest first.
 
+## 2026-11-30: certificates per site, and a web UI per agent
+
+- **HTTPS is chosen per site by naming a certificate**, as in NPM. A
+  certificate is a name and the paths of its two files; a site without
+  one is served over plain HTTP. Replaces the agent-wide `certs:`
+  directory: an agent can now serve names from two certificates (e.g. a
+  wildcard and a single name) without mixing them, and each site gets its
+  own by SNI. certwatch watches exactly the declared files.
+- **Two files, one configuration.** `/etc/ozone/config.yaml` is written by
+  hand or provisioning and shown locked in the UI; the UI writes only
+  `/var/lib/ozone/managed.yaml`. Both are merged and validated as one, so
+  a name can't be declared twice and a managed site can use a locked
+  certificate. `agent.yaml` is renamed `config.yaml`.
+- **The UI refuses what a browser would refuse**: a certificate whose files
+  don't load as a pair, that has expired, or that doesn't cover the
+  site's name. Each change is applied at once; if Caddy refuses it,
+  `managed.yaml` is put back.
+- **A separate process** (`ozone ui`, `ozone-ui.service`, 127.0.0.1:2080),
+  not a Caddy module: the UI can crash or restart without touching the
+  proxy, and runs without `CAP_NET_BIND_SERVICE`. The agent publishes it as
+  one of its own HTTPS sites. Server-rendered HTML, no JavaScript, strict
+  CSP; one argon2id account (`ozone passwd`), CSRF tokens, login
+  throttling (5 failures, 15 minutes).
+- **ozone still never issues certificates**: Certimate keeps the only
+  Cloudflare token.
+- **Found by the DEV test container (CT 315):** Certimate's files are
+  container `root:root` 0640 inside an unprivileged container, so the
+  `ozone` user can't read the key. The test container uses a systemd
+  drop-in, `SupplementaryGroups=root`, on both units. To decide before
+  phase 2: keep that, or give the files a dedicated group on pve
+  (`rpool/certs` has no POSIX ACLs today).
+
 ## 2026-11-27: agent rework
 
 - **`agent.yaml` per agent** replaces `sites.yaml`; `ozone check`,

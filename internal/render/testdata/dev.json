@@ -11,7 +11,8 @@
   "apps": {
     "certwatch": {
       "paths": [
-        "/certs"
+        "/certs/dev/fullchain.pem",
+        "/certs/dev/privkey.pem"
       ]
     },
     "http": {
@@ -86,7 +87,18 @@
             }
           ],
           "tls_connection_policies": [
-            {}
+            {
+              "certificate_selection": {
+                "any_tag": [
+                  "ozone:dev"
+                ]
+              },
+              "match": {
+                "sni": [
+                  "forgejo.dev.patapouf.club"
+                ]
+              }
+            }
           ]
         }
       }
@@ -95,8 +107,11 @@
       "certificates": {
         "load_files": [
           {
-            "certificate": "/certs/fullchain.pem",
-            "key": "/certs/privkey.pem"
+            "certificate": "/certs/dev/fullchain.pem",
+            "key": "/certs/dev/privkey.pem",
+            "tags": [
+              "ozone:dev"
+            ]
           }
         ]
       }

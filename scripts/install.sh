@@ -14,8 +14,8 @@
 #   OZONE_BASE_URL  where to fetch archives from    (default: GitHub releases)
 #
 # Flags:
-#   --systemd         also create the ozone user, /etc/ozone and the
-#                     agent's unit, and (re)start it
+#   --systemd         also create the ozone user, /etc/ozone, the agent's
+#                     unit and the web UI's, and (re)start them
 #   --uninstall       remove what this script installed (keeps /var/lib/ozone)
 #   --version <tag>   same as OZONE_VERSION
 #   --prefix <path>   same as PREFIX
@@ -69,6 +69,7 @@ writable() {
 SERVICE="ozone"
 STATE="/var/lib/ozone"
 UNIT="/etc/systemd/system/$SERVICE.service"
+UI_UNIT="/etc/systemd/system/$SERVICE-ui.service"
 SERVICE_USER="$SERVICE"
 
 if [ "$(id -u)" -eq 0 ]; then
@@ -83,8 +84,8 @@ fi
 
 if [ "$UNINSTALL" -eq 1 ]; then
 	if [ -f "$UNIT" ]; then
-		$SUDO systemctl disable --now "$SERVICE.service" 2>/dev/null || true
-		$SUDO rm -f "$UNIT"
+		$SUDO systemctl disable --now "$SERVICE.service" "$SERVICE-ui.service" 2>/dev/null || true
+		$SUDO rm -f "$UNIT" "$UI_UNIT"
 		$SUDO systemctl daemon-reload
 	fi
 	for b in $BINARIES; do $SUDO rm -f "$PREFIX/bin/$b"; done
@@ -136,13 +137,20 @@ if [ "$WITH_SYSTEMD" -eq 1 ]; then
 	fi
 	sed "s#/usr/local/bin/#$PREFIX/bin/#g" "$TMP/$name/deploy/$SERVICE.service" |
 		$SUDO tee "$UNIT" >/dev/null
+	sed "s#/usr/local/bin/#$PREFIX/bin/#g" "$TMP/$name/deploy/$SERVICE-ui.service" |
+		$SUDO tee "$UI_UNIT" >/dev/null
 	$SUDO systemctl daemon-reload
-	$SUDO systemctl enable "$SERVICE.service" >/dev/null
+	$SUDO systemctl enable "$SERVICE.service" "$SERVICE-ui.service" >/dev/null
 	$SUDO install -d -m 0755 /etc/ozone
 	$SUDO systemctl restart "$SERVICE.service"
-	say "$SERVICE.service enabled and (re)started"
-	if ! $SUDO test -f /etc/ozone/agent.yaml; then
-		say "next: write /etc/ozone/agent.yaml (examples: https://github.com/$REPO/tree/main/deploy/agents),"
+	# Skipped by systemd until the account exists (ozone passwd).
+	$SUDO systemctl restart "$SERVICE-ui.service"
+	say "$SERVICE.service and $SERVICE-ui.service enabled and (re)started"
+	if ! $SUDO test -f /etc/ozone/config.yaml; then
+		say "next: write /etc/ozone/config.yaml (examples: https://github.com/$REPO/tree/main/deploy/agents),"
 		say "then: ozone check && ozone apply"
+	fi
+	if ! $SUDO test -f /etc/ozone/ui.passwd; then
+		say "web UI: ozone passwd && systemctl restart $SERVICE-ui (it listens on 127.0.0.1:2080)"
 	fi
 fi

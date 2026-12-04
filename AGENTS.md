@@ -50,16 +50,18 @@ scripts/remote.sh make dist-all                    # release archives + checksum
 
 | Path | What |
 |---|---|
-| `cmd/ozone` | the agent: Caddy with our modules, plus `check`, `apply`, `status` |
+| `cmd/ozone` | the agent: Caddy with our modules, plus `check`, `apply`, `status`, `ui`, `passwd` |
 | `caddy/zonedns` | Caddy app: DNS for the agent's sites, suffix forwarders, ACL, cache |
 | `caddy/certwatch` | Caddy app: reload on certificate file changes |
 | `caddy/agentapi` | `/ozone/*` checks on the local admin endpoint (used by `ozone status`) |
-| `internal/agentcfg` | `agent.yaml` types, strict parsing, validation |
-| `internal/render` | `agent.yaml` to Caddy JSON (golden files in `testdata/`, `go test ./internal/render -update` to rewrite) |
+| `internal/agentcfg` | `config.yaml` (locked) merged with `managed.yaml` (the UI's): types, strict parsing, validation |
+| `internal/render` | the configuration to Caddy JSON (golden files in `testdata/`, `go test ./internal/render -update` to rewrite) |
 | `internal/agentcmd` | the check, apply and status commands |
+| `internal/ui` | the web UI: sites, certificates, status; server-rendered, no JavaScript |
 | `internal/version` | build version string |
-| `deploy/agents/` | example `agent.yaml` for each of the five agents (also the golden tests' input) |
+| `deploy/agents/` | example `config.yaml` for each of the five agents (also the golden tests' input) |
 | `deploy/ozone.service` | systemd unit: `run --resume`, then `apply` |
+| `deploy/ozone-ui.service` | systemd unit of the web UI (skipped until `ozone passwd`) |
 | `scripts/install.sh` | install a release (`--systemd` for the unit and `/etc/ozone`) |
 | `scripts/staging.sh` | two agents in a private network namespace; run it before a release |
 | `.github/workflows/` | CI on push (verify, staging, reproducibility), release on a `v*` tag |
@@ -72,7 +74,7 @@ scripts/remote.sh make dist-all                    # release archives + checksum
   tested against real DNS packets and a real Caddy instance
   in the integration tests (PLAN.md, "Tests").
 - **Secrets:** never commit secrets, network-specific data or keys. A real
-  `sites.yaml` stays out of git; `.gitignore` and
+  `config.yaml` or `managed.yaml` stays out of git; `.gitignore` and
   `scripts/rsync-excludes` cover it.
 - **Deployment:** the deployed network is described in the home
   infrastructure docs (`~/misc/pve/docs/`). Changes on the live network

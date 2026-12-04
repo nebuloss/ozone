@@ -1,15 +1,16 @@
 # ozone
 
-One reverse proxy and one DNS server per trust zone, managed from a single
-controller. Declaring a site also declares its DNS name, so no resolver
-holds a hand-written list of internal names.
+One reverse proxy and one DNS server per trust zone, each agent
+self-contained. Declaring a site also declares its DNS name, so no
+resolver holds a hand-written list of internal names.
 
 - **Agents** (`cmd/ozone`): Caddy with two extra modules compiled in.
   - `zonedns` answers the names of the sites the agent serves and forwards
     other names by suffix.
   - `certwatch` reloads when renewed certificate files appear.
-- **Controller** (`cmd/ozonectl`): holds `sites.yaml`, renders each agent's
-  Caddy config, pushes it over mTLS, and serves a small web UI.
+- **Web UI** (`ozone ui`): like Nginx Proxy Manager, add a site and switch
+  HTTPS on by picking a certificate. Certificates are files written by
+  Certimate; ozone only points at them.
 
 Built for the patapouf.club home network. The design, data model, firewall
 needs and migration plan are in [PLAN.md](PLAN.md).
@@ -17,9 +18,8 @@ needs and migration plan are in [PLAN.md](PLAN.md).
 ## Status
 
 The agent is complete for phase 0: both DNS and certificate modules, the
-per-agent `agent.yaml` with `ozone check`, `apply` and `status`, and a
-staging run of two agents (`scripts/staging.sh`, also in CI). The
-web management UI is being designed. Migration (phase 1, the NPM audit)
+per-agent configuration with `ozone check`, `apply` and `status`, the web
+UI, and a staging run of two agents (`scripts/staging.sh`, also in CI). Migration (phase 1, the NPM audit)
 hasn't started.
 
 ## Install
@@ -31,7 +31,7 @@ arm64). On an agent's container:
 curl -fsSL https://raw.githubusercontent.com/nebuloss/ozone/main/scripts/install.sh | sh -s -- --systemd
 ```
 
-Then write `/etc/ozone/agent.yaml` (one example per agent in
+Then write `/etc/ozone/config.yaml` (one example per agent in
 `deploy/agents/`) and:
 
 ```sh
@@ -41,7 +41,40 @@ ozone status    # served certificate, DNS answers, upstreams and forwarders
 ```
 
 `ozone.service` runs `ozone run --resume` (the last applied config) and
-applies the file again after a restart.
+applies the configuration again after a restart.
+
+### Sites and certificates
+
+A certificate is a name and the paths of its two files; a site picks one
+to be served over HTTPS (HTTP then redirects to it), or none for plain
+HTTP:
+
+```yaml
+certificates:
+  - {name: dev, cert: /certs/dev/fullchain.pem, key: /certs/dev/privkey.pem}
+sites:
+  - {name: forgejo.dev.patapouf.club, upstream: "http://10.0.50.7:3000", certificate: dev}
+```
+
+What `config.yaml` lists is locked. The web UI adds its own entries to
+`/var/lib/ozone/managed.yaml`; both files make one configuration.
+
+### Web UI
+
+```sh
+ozone passwd                     # the one account, argon2id
+systemctl restart ozone-ui       # listens on 127.0.0.1:2080
+```
+
+Publish it as one of the agent's sites, with HTTPS:
+
+```yaml
+  - {name: ozone.dev.patapouf.club, upstream: "http://127.0.0.1:2080", certificate: dev}
+```
+
+Each change is checked against the whole configuration (the certificate
+must load and cover the name) and applied at once; if the agent refuses
+it, nothing changes.
 
 ## Release
 

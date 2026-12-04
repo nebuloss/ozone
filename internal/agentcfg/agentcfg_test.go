@@ -1,6 +1,7 @@
 package agentcfg
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,7 +11,7 @@ var examples = []string{"adm", "dmz-adm", "dmz", "dev", "srv"}
 
 func load(t *testing.T, name string) *Config {
 	t.Helper()
-	c, err := Load(filepath.Join("../../deploy/agents", name+".yaml"))
+	c, err := Load(Paths{Config: filepath.Join("../../deploy/agents", name+".yaml")})
 	if err != nil {
 		t.Fatalf("example %s does not validate:\n%v", name, err)
 	}
@@ -20,8 +21,8 @@ func load(t *testing.T, name string) *Config {
 func TestExamplesParse(t *testing.T) {
 	for _, n := range examples {
 		c := load(t, n)
-		if c.Certs != "/certs" || c.AdminListen != "localhost:2019" {
-			t.Errorf("%s defaults: %q %q", n, c.Certs, c.AdminListen)
+		if c.AdminListen != "localhost:2019" || len(c.Certificates) != 1 || !c.Certificates[0].Locked || !c.Sites[0].Locked || !c.Sites[0].HTTPS() {
+			t.Errorf("%s: %+v", n, c)
 		}
 	}
 	adm := load(t, "adm")
@@ -39,7 +40,7 @@ func TestExamplesParse(t *testing.T) {
 func TestRoundTrip(t *testing.T) {
 	for _, n := range examples {
 		c := load(t, n)
-		out, err := c.Marshal()
+		out, err := Marshal(c)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -47,7 +48,7 @@ func TestRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: marshalled file does not parse:\n%v\n%s", n, err, out)
 		}
-		out2, _ := again.Marshal()
+		out2, _ := Marshal(again)
 		if string(out) != string(out2) {
 			t.Errorf("%s: marshal is not stable", n)
 		}
@@ -86,7 +87,12 @@ func TestValidationErrors(t *testing.T) {
 	}{
 		{"no name", "srv", func(c *Config) { c.Name = "" }, "name is required"},
 		{"bad address", "srv", func(c *Config) { c.Address = "srv-agent" }, "is not an IP address"},
-		{"relative certs", "srv", func(c *Config) { c.Certs = "certs" }, "absolute path"},
+		{"relative certificate dir", "srv", func(c *Config) { c.Certificates[0].Key = "privkey.pem" }, "must be absolute paths"},
+		{"bad certificate name", "srv", func(c *Config) { c.Certificates[0].Name = "a b" }, "name must be"},
+		{"duplicate certificate", "srv", func(c *Config) {
+			c.Certificates = append(c.Certificates, &Certificate{Name: "home", Cert: "/x/c.pem", Key: "/x/k.pem"})
+		}, "already exists"},
+		{"unknown certificate", "srv", func(c *Config) { c.Sites[0].Certificate = "nope" }, `unknown certificate "nope"`},
 		{"no zones", "srv", func(c *Config) { c.Zones = nil }, "no zones"},
 		{"duplicate zone", "srv", func(c *Config) { c.Zones = append(c.Zones, Zone{Suffix: "Patapouf.Club."}) }, "listed twice"},
 		{"bad dns mode", "srv", func(c *Config) { c.Zones[0].DNS = "open" }, `dns "open"`},
@@ -94,7 +100,7 @@ func TestValidationErrors(t *testing.T) {
 		{"site outside the zones", "dev", func(c *Config) { c.Sites[0].Name = "vault.patapouf.club" }, "not under any of this agent's zones"},
 		{"duplicate site", "srv", func(c *Config) {
 			c.Sites = append(c.Sites, &Site{Name: "VAULT.patapouf.club", Upstream: "http://10.0.10.8"})
-		}, "listed twice"},
+		}, "already exists (maybe locked in config.yaml)"},
 		{"wildcard site", "srv", func(c *Config) { c.Sites[0].Name = "*.patapouf.club" }, "is not a host name"},
 		{"bad scheme", "dev", func(c *Config) { c.Sites[0].Upstream = "ftp://10.0.50.7" }, "scheme must be http or https"},
 		{"upstream path", "dev", func(c *Config) { c.Sites[0].Upstream = "http://10.0.50.7/app" }, "only scheme, host and port"},
@@ -146,5 +152,67 @@ func TestPrefix(t *testing.T) {
 		if got := Prefix(in); got != want {
 			t.Errorf("Prefix(%s) = %s, want %s", in, got, want)
 		}
+	}
+}
+
+func TestLockedAndManaged(t *testing.T) {
+	dir := t.TempDir()
+	managed := filepath.Join(dir, "managed.yaml")
+	p := Paths{Config: "../../deploy/agents/srv.yaml", Managed: managed}
+
+	// No managed file yet: only the locked entries.
+	c, err := Load(p)
+	if err != nil || len(c.Sites) != 1 {
+		t.Fatalf("without managed.yaml: %v %d", err, len(c.Sites))
+	}
+
+	m := &Managed{
+		Certificates: []*Certificate{{Name: "imported", Cert: "/etc/ssl/imported/fullchain.pem", Key: "/etc/ssl/imported/privkey.pem"}},
+		Sites: []*Site{
+			{Name: "wiki.patapouf.club", Upstream: "http://10.0.10.20:3000", Certificate: "imported"},
+			{Name: "plain.patapouf.club", Upstream: "http://10.0.10.21"},
+			{Name: "photos.patapouf.club", Upstream: "http://10.0.10.22", Certificate: "home"}, // a locked certificate
+		},
+	}
+	data, _ := Marshal(m)
+	if err := os.WriteFile(managed, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err = Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Sites) != 4 || len(c.Certificates) != 2 {
+		t.Fatalf("merged: %d sites, %d certificates", len(c.Sites), len(c.Certificates))
+	}
+	if !c.Site("vault.patapouf.club").Locked || c.Site("wiki.patapouf.club").Locked || !c.Certificate("home").Locked || c.Certificate("imported").Locked {
+		t.Error("locked flags wrong")
+	}
+	if c.Site("plain.patapouf.club").HTTPS() {
+		t.Error("site without certificate served over HTTPS")
+	}
+	// Managed() gives back exactly the UI's entries.
+	back := c.Managed()
+	if len(back.Sites) != 3 || len(back.Certificates) != 1 || back.Certificates[0].Name != "imported" {
+		t.Errorf("Managed(): %+v", back)
+	}
+
+	// The UI can't shadow a locked entry.
+	m.Sites = append(m.Sites, &Site{Name: "vault.patapouf.club", Upstream: "http://10.0.10.9"})
+	data, _ = Marshal(m)
+	_ = os.WriteFile(managed, data, 0o600)
+	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "maybe locked in config.yaml") {
+		t.Errorf("shadowing a locked site: %v", err)
+	}
+
+	// A broken managed file is reported, not ignored.
+	_ = os.WriteFile(managed, []byte("sites: [{name: x, typo: 1}]\n"), 0o600)
+	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "managed.yaml") {
+		t.Errorf("broken managed.yaml: %v", err)
+	}
+	// managed.yaml can't carry agent-level settings.
+	_ = os.WriteFile(managed, []byte("address: 10.0.0.1\n"), 0o600)
+	if _, err := Load(p); err == nil {
+		t.Error("managed.yaml set the address")
 	}
 }

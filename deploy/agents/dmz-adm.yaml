@@ -2,10 +2,12 @@
 # never asks another zone anything: its DNS only answers adm-agent.
 name: dmz-adm
 address: 10.0.60.5
-certs: /certs                              # the *.dmz certificate only, never *.admin
 zones:
   - {suffix: dmz.patapouf.club, dns: authoritative}
 dns:
   allow: [10.0.40.2]                       # adm-agent's VPN peer
+certificates:
+  # Certimate's files, bind-mounted read-only from pve /rpool/certs/dmz-admin.
+  - {name: dmz-admin, cert: /certs/dmz-admin/fullchain.pem, key: /certs/dmz-admin/privkey.pem}
 sites:
-  - {name: cafard.dmz.patapouf.club, upstream: "http://10.0.60.9:8791"}
+  - {name: cafard.dmz.patapouf.club, upstream: "http://10.0.60.9:8791", certificate: dmz-admin}

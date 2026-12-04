@@ -11,7 +11,8 @@
   "apps": {
     "certwatch": {
       "paths": [
-        "/certs"
+        "/certs/admin/fullchain.pem",
+        "/certs/admin/privkey.pem"
       ]
     },
     "http": {
@@ -128,7 +129,19 @@
             }
           ],
           "tls_connection_policies": [
-            {}
+            {
+              "certificate_selection": {
+                "any_tag": [
+                  "ozone:admin"
+                ]
+              },
+              "match": {
+                "sni": [
+                  "pve.admin.patapouf.club",
+                  "unifi.admin.patapouf.club"
+                ]
+              }
+            }
           ]
         }
       }
@@ -137,8 +150,11 @@
       "certificates": {
         "load_files": [
           {
-            "certificate": "/certs/fullchain.pem",
-            "key": "/certs/privkey.pem"
+            "certificate": "/certs/admin/fullchain.pem",
+            "key": "/certs/admin/privkey.pem",
+            "tags": [
+              "ozone:admin"
+            ]
           }
         ]
       }

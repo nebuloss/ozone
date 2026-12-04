@@ -1,0 +1,25 @@
+{{define "content"}}
+{{with .Data}}
+<form method="post" action="/sites/save" class="box">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="original" value="{{.Original}}">
+  <label>Domain name
+    <input name="name" value="{{.Site.Name}}" required placeholder="app.{{if .Zones}}{{index .Zones 0}}{{end}}">
+    <span class="muted">Under {{join .Zones ", "}}. Its DNS name is declared with it.</span></label>
+  <label>Forward to
+    <input name="upstream" value="{{.Site.Upstream}}" required placeholder="http://10.0.50.7:3000">
+    <span class="muted">Scheme, host and port: http://host:port or https://host:port.</span></label>
+  <label>HTTPS certificate
+    <select name="certificate">
+      <option value="">None: HTTP only</option>
+      {{range .Certs}}<option value="{{.Name}}"{{if eq .Name $.Data.Site.Certificate}} selected{{end}}>{{.Name}}{{if .Error}} (unreadable){{else}}: {{join .Names ", "}}, until {{day .NotAfter}}{{end}}</option>{{end}}
+    </select>
+    <span class="muted">With a certificate the site is served over HTTPS, and HTTP redirects to it. <a href="/certificates/edit">Declare a certificate</a></span></label>
+  <label>Websocket upstream (optional)
+    <input name="websocket_upstream" value="{{.Site.WebsocketUpstream}}" placeholder="http://10.0.50.7:3001"></label>
+  <label class="check"><input type="checkbox" name="tls_insecure_upstream"{{if .Site.TLSInsecureUpstream}} checked{{end}}> Don't verify the https upstream's certificate</label>
+  <label class="check"><input type="checkbox" name="short_name"{{if .Site.ShortName}} checked{{end}}> Also answer the short name (first label) with a redirect</label>
+  <p class="actions"><button class="primary">Save and apply</button> <a href="/sites">Cancel</a></p>
+</form>
+{{end}}
+{{end}}

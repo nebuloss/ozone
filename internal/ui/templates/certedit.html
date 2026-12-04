@@ -1,0 +1,17 @@
+{{define "content"}}
+{{with .Data}}
+<form method="post" action="/certificates/save" class="box">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="original" value="{{.Original}}">
+  <label>Name
+    <input name="name" value="{{.Cert.Name}}" required placeholder="dev">
+    <span class="muted">What sites pick it by.</span></label>
+  <label>Certificate chain
+    <input name="cert" value="{{.Cert.Cert}}" required placeholder="/certs/dev/fullchain.pem"></label>
+  <label>Private key
+    <input name="key" value="{{.Cert.Key}}" required placeholder="/certs/dev/privkey.pem">
+    <span class="muted">Paths on the agent. The files must load as a pair; when they change, the agent reloads them.</span></label>
+  <p class="actions"><button class="primary">Save and apply</button> <a href="/certificates">Cancel</a></p>
+</form>
+{{end}}
+{{end}}

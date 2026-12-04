@@ -4,5 +4,6 @@
 /.git/
 /dist/
 /ozone
-# A real agent.yaml holds the network layout; only the examples are tracked.
-/agent.yaml
+# A real config.yaml holds the network layout; only the examples are tracked.
+/config.yaml
+/managed.yaml

@@ -9,5 +9,8 @@ dns:
   upstreams:
     - {proto: tls, addr: "1.1.1.1:853", server_name: cloudflare-dns.com}
     - {proto: tls, addr: "9.9.9.9:853", server_name: dns.quad9.net}
+certificates:
+  # Certimate's files, bind-mounted read-only from pve /rpool/certs/home.
+  - {name: home, cert: /certs/home/fullchain.pem, key: /certs/home/privkey.pem}
 sites:
-  - {name: vault.patapouf.club, upstream: "https://10.0.10.7:8000", tls_insecure_upstream: true, short_name: true}
+  - {name: vault.patapouf.club, upstream: "https://10.0.10.7:8000", certificate: home, tls_insecure_upstream: true, short_name: true}

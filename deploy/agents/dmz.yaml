@@ -5,6 +5,9 @@ address: 10.0.60.2
 proxy_protocol: [10.0.60.1]                # dmz-haproxy sends PROXY v2 on :443
 zones:
   - {suffix: patapouf.club, dns: none}
+certificates:
+  # Certimate's files, bind-mounted read-only from pve /rpool/certs/public.
+  - {name: public, cert: /certs/public/fullchain.pem, key: /certs/public/privkey.pem}
 sites:
-  - {name: cafard.patapouf.club, upstream: "http://10.0.60.9:8790"}
-  - {name: cdn.patapouf.club, upstream: "http://10.0.60.4:3001", websocket_upstream: "http://10.0.60.4:8081"}
+  - {name: cafard.patapouf.club, upstream: "http://10.0.60.9:8790", certificate: public}
+  - {name: cdn.patapouf.club, upstream: "http://10.0.60.4:3001", certificate: public, websocket_upstream: "http://10.0.60.4:8081"}

@@ -86,7 +86,7 @@ func (f *fakeAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // setup writes the srv example pointing at a fake agent.
-func setup(t *testing.T) (string, *fakeAgent) {
+func setup(t *testing.T) (agentcfg.Paths, *fakeAgent) {
 	t.Helper()
 	f := &fakeAgent{deadDial: map[string]bool{}, certNames: []string{"*.patapouf.club"}, expiry: now.Add(60 * 24 * time.Hour)}
 	srv := httptest.NewServer(f)
@@ -96,24 +96,25 @@ func setup(t *testing.T) (string, *fakeAgent) {
 		t.Fatal(err)
 	}
 	data = append(data, []byte("admin_listen: "+strings.TrimPrefix(srv.URL, "http://")+"\n")...)
-	path := filepath.Join(t.TempDir(), "agent.yaml")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return path, f
+	return agentcfg.Paths{Config: path, Managed: filepath.Join(dir, "managed.yaml")}, f
 }
 
 func TestCheck(t *testing.T) {
 	var out bytes.Buffer
-	if err := Check("../../deploy/agents/adm.yaml", &out); err != nil {
+	if err := Check(agentcfg.Paths{Config: "../../deploy/agents/adm.yaml"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "agent adm at 10.0.0.4") || !strings.Contains(out.String(), "DNS on 10.0.0.9, 5 forwarder(s): valid") {
 		t.Errorf("check output: %q", out.String())
 	}
-	bad := filepath.Join(t.TempDir(), "agent.yaml")
+	bad := filepath.Join(t.TempDir(), "config.yaml")
 	_ = os.WriteFile(bad, []byte("name: x\naddress: nope\nzones: [{suffix: x.test, dns: none}]\nsites: []\n"), 0o644)
-	if err := Check(bad, &out); err == nil || !strings.Contains(err.Error(), "not an IP address") {
+	if err := Check(agentcfg.Paths{Config: bad}, &out); err == nil || !strings.Contains(err.Error(), "not an IP address") {
 		t.Errorf("invalid file: %v", err)
 	}
 }
@@ -141,7 +142,7 @@ func TestApply(t *testing.T) {
 	}
 }
 
-func status(t *testing.T, path string) (int, string) {
+func status(t *testing.T, path agentcfg.Paths) (int, string) {
 	t.Helper()
 	var out bytes.Buffer
 	n, err := Status(context.Background(), path, &out, now)
@@ -158,9 +159,9 @@ func TestStatusHealthy(t *testing.T) {
 	}
 	n, out := status(t, path)
 	for _, want := range []string{
-		"ok   agent srv: running",
+		"ok   agent srv: running its configuration",
 		"ok   vault.patapouf.club: DNS answers 10.0.10.1",
-		"ok   vault.patapouf.club: certificate valid until 2027-01-26",
+		"ok   vault.patapouf.club: certificate home valid until 2027-01-26",
 		"ok   vault.patapouf.club: upstream 10.0.10.7:8000 reachable",
 		"DNS queries since start: local 3",
 		"0 problem(s)",
@@ -198,8 +199,8 @@ func TestStatusProblems(t *testing.T) {
 
 func TestStatusAgentDown(t *testing.T) {
 	path, _ := setup(t)
-	data, _ := os.ReadFile(path)
-	_ = os.WriteFile(path, []byte(strings.Replace(string(data), "admin_listen: 127.0.0.1", "admin_listen: 127.0.0.2", 1)), 0o644)
+	data, _ := os.ReadFile(path.Config)
+	_ = os.WriteFile(path.Config, []byte(strings.Replace(string(data), "admin_listen: 127.0.0.1", "admin_listen: 127.0.0.2", 1)), 0o644)
 	n, out := status(t, path)
 	if n != 1 || !strings.Contains(out, "not running or admin endpoint unreachable") {
 		t.Errorf("agent down: %d\n%s", n, out)
@@ -224,12 +225,12 @@ func TestDNSTCPAddr(t *testing.T) {
 
 func TestApplyFreshAgentOnDefaultEndpoint(t *testing.T) {
 	path, f := setup(t)
-	if c, _ := agentcfg.Load(path); c.AdminListen == DefaultAdminListen {
+	if c, _ := agentcfg.Load(path); c == nil || c.AdminListen == DefaultAdminListen {
 		t.Skip("test needs a non-default admin_listen")
 	}
 	// Nothing on the configured endpoint; the fake listens on the default.
-	data, _ := os.ReadFile(path)
-	_ = os.WriteFile(path, []byte(strings.Replace(string(data), "admin_listen: 127.0.0.1", "admin_listen: 127.0.0.2", 1)), 0o644)
+	data, _ := os.ReadFile(path.Config)
+	_ = os.WriteFile(path.Config, []byte(strings.Replace(string(data), "admin_listen: 127.0.0.1", "admin_listen: 127.0.0.2", 1)), 0o644)
 	ln, err := net.Listen("tcp", "127.0.0.1:2019")
 	if err != nil {
 		t.Skipf("default admin port busy: %v", err)
@@ -240,5 +241,19 @@ func TestApplyFreshAgentOnDefaultEndpoint(t *testing.T) {
 	defer srv.Close()
 	if err := Apply(context.Background(), path, io.Discard); err != nil || f.loads != 1 {
 		t.Errorf("apply to a fresh agent: %v, loads %d", err, f.loads)
+	}
+}
+
+func TestStatusPlainSite(t *testing.T) {
+	path, _ := setup(t)
+	m := &agentcfg.Managed{Sites: []*agentcfg.Site{{Name: "plain.patapouf.club", Upstream: "http://10.0.10.21"}}}
+	data, _ := agentcfg.Marshal(m)
+	_ = os.WriteFile(path.Managed, data, 0o600)
+	if err := Apply(context.Background(), path, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	n, out := status(t, path)
+	if n != 0 || !strings.Contains(out, "plain.patapouf.club: plain HTTP, no certificate") {
+		t.Errorf("%d problems:\n%s", n, out)
 	}
 }

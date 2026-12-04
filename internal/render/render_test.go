@@ -32,7 +32,7 @@ var examples = []string{"adm", "dmz-adm", "dmz", "dev", "srv"}
 
 func load(t *testing.T, name string) *agentcfg.Config {
 	t.Helper()
-	c, err := agentcfg.Load(filepath.Join("../../deploy/agents", name+".yaml"))
+	c, err := agentcfg.Load(agentcfg.Paths{Config: filepath.Join("../../deploy/agents", name+".yaml")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,9 @@ func TestCaddyAcceptsConfigs(t *testing.T) {
 	for _, name := range examples {
 		t.Run(name, func(t *testing.T) {
 			c := load(t, name)
-			c.Certs = certs
+			for _, x := range c.Certificates {
+				x.Cert, x.Key = filepath.Join(certs, "fullchain.pem"), filepath.Join(certs, "privkey.pem")
+			}
 			raw, err := Agent(c)
 			if err != nil {
 				t.Fatal(err)
@@ -175,6 +177,55 @@ func TestContent(t *testing.T) {
 	// The admin endpoint stays local.
 	if !has("srv", `"listen": "localhost:2019"`) || has("srv", "remote") {
 		t.Error("admin endpoint not local only")
+	}
+}
+
+func TestCertificatePerSite(t *testing.T) {
+	c := load(t, "srv")
+	c.Certificates = append(c.Certificates, &agentcfg.Certificate{Name: "imported", Cert: "/etc/ssl/imported/fullchain.pem", Key: "/etc/ssl/imported/privkey.pem"})
+	c.Sites = append(c.Sites,
+		&agentcfg.Site{Name: "wiki.patapouf.club", Upstream: "http://10.0.10.20", Certificate: "imported"},
+		&agentcfg.Site{Name: "plain.patapouf.club", Upstream: "http://10.0.10.21", ShortName: true},
+	)
+	raw, m := renderJSON(t, c)
+	srv := m["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)
+	pol := srv["https"].(map[string]any)["tls_connection_policies"].([]any)
+	got := map[string]string{}
+	for _, p := range pol {
+		p := p.(map[string]any)
+		tag := p["certificate_selection"].(map[string]any)["any_tag"].([]any)[0].(string)
+		for _, n := range p["match"].(map[string]any)["sni"].([]any) {
+			got[n.(string)] = tag
+		}
+	}
+	if got["vault.patapouf.club"] != "ozone:home" || got["wiki.patapouf.club"] != "ozone:imported" || got["plain.patapouf.club"] != "" {
+		t.Errorf("certificate per site: %v", got)
+	}
+	// The plain site is proxied on :80, not redirected; its short name
+	// redirects to http.
+	if !strings.Contains(raw, `"http://plain.patapouf.club{http.request.uri}"`) {
+		t.Error("short name of a plain site doesn't redirect to http")
+	}
+	httpRoutes, _ := json.Marshal(srv["http"])
+	if !strings.Contains(string(httpRoutes), `"dial":"10.0.10.21:80"`) {
+		t.Error("plain site not proxied on :80")
+	}
+	if strings.Count(raw, `"tags"`) != 2 || !strings.Contains(raw, "/etc/ssl/imported/privkey.pem") {
+		t.Error("certificates not loaded with tags")
+	}
+}
+
+func TestNothingHTTPS(t *testing.T) {
+	c := load(t, "srv")
+	c.Sites[0].Certificate = ""
+	c.Certificates = nil
+	_, m := renderJSON(t, c)
+	apps := m["apps"].(map[string]any)
+	if _, ok := apps["tls"]; ok {
+		t.Error("tls app without certificates")
+	}
+	if _, ok := apps["http"].(map[string]any)["servers"].(map[string]any)["https"]; ok {
+		t.Error("https server without HTTPS sites")
 	}
 }
 

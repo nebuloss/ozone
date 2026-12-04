@@ -1,0 +1,11 @@
+{{define "content"}}
+{{with .Data}}
+<p>{{if eq .Problems 0}}<span class="ok">Everything checks out.</span>{{else}}<span class="bad">{{.Problems}} problem(s).</span>{{end}}</p>
+<pre class="report">{{.Report}}</pre>
+{{end}}
+<form method="post" action="/apply" class="actions">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <button>Apply the configuration again</button>
+  <span class="muted">Reloads config.yaml and managed.yaml, e.g. after editing config.yaml by hand.</span>
+</form>
+{{end}}
