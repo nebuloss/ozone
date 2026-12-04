@@ -216,3 +216,52 @@ func TestLockedAndManaged(t *testing.T) {
 		t.Error("managed.yaml set the address")
 	}
 }
+
+func TestUISection(t *testing.T) {
+	base, err := os.ReadFile("../../deploy/agents/srv.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(extra string) Paths {
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(p, append(append([]byte{}, base...), extra...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Paths{Config: p}
+	}
+
+	c, err := Load(write(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.UIListen() != UIOpenListen || c.UIURL() != "http://10.0.10.1:2080/" {
+		t.Errorf("without ui: %s %s", c.UIListen(), c.UIURL())
+	}
+
+	c, err = Load(write("ui: {name: Proxy.patapouf.club, certificate: home}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.UIListen() != UILocalListen || c.UIURL() != "https://proxy.patapouf.club/" {
+		t.Errorf("with ui: %s %s", c.UIListen(), c.UIURL())
+	}
+	s := c.Site("proxy.patapouf.club")
+	if s == nil || !s.Locked || s.Upstream != "http://127.0.0.1:2080" || s.Certificate != "home" {
+		t.Fatalf("ui site: %+v", s)
+	}
+	if len(c.Managed().Sites) != 0 {
+		t.Error("the ui site leaks into managed.yaml")
+	}
+
+	for extra, want := range map[string]string{
+		"ui: {name: proxy.patapouf.club}\n":                          "a certificate is required",
+		"ui: {name: proxy.example.org, certificate: home}\n":         "not under any of this agent's zones",
+		"ui: {name: vault.patapouf.club, certificate: home}\n":       "listed twice",
+		"ui: {name: proxy.patapouf.club, certificate: nope}\n":       `unknown certificate "nope"`,
+		"ui: {name: proxy.patapouf.club, certificate: home, x: 1}\n": "field x not found",
+	} {
+		if _, err := Load(write(extra)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: error %v, want %q", strings.TrimSpace(extra), err, want)
+		}
+	}
+}

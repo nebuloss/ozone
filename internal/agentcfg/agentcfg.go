@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -66,6 +67,56 @@ type Config struct {
 	// Certificates the sites can use.
 	Certificates []*Certificate `yaml:"certificates,omitempty"`
 	Sites        []*Site        `yaml:"sites"`
+	// UI publishes the web UI as one of the agent's sites. Absent, the UI
+	// listens on every address, port 2080, over plain HTTP.
+	UI *UI `yaml:"ui,omitempty"`
+}
+
+// UI is how the web UI is reached.
+type UI struct {
+	// Name is the UI's own site, e.g. proxy.dev.patapouf.club.
+	Name string `yaml:"name"`
+	// Certificate serves it over HTTPS; required, the UI takes a password.
+	Certificate string `yaml:"certificate"`
+}
+
+// UI listen addresses: behind the agent when it publishes the UI, on
+// every address otherwise.
+const (
+	UILocalListen = "127.0.0.1:2080"
+	UIOpenListen  = "0.0.0.0:2080"
+)
+
+// UIListen is where `ozone ui` listens.
+func (c *Config) UIListen() string {
+	if c.UI != nil {
+		return UILocalListen
+	}
+	return UIOpenListen
+}
+
+// UIURL is the address an operator opens.
+func (c *Config) UIURL() string {
+	if c.UI != nil {
+		return "https://" + c.UI.Name + "/"
+	}
+	return "http://" + net.JoinHostPort(c.Address, "2080") + "/"
+}
+
+// addUISite adds the UI's own site, locked, so it is validated, resolved,
+// served and checked like any other.
+func (c *Config) addUISite() {
+	if c.UI == nil {
+		return
+	}
+	c.UI.Name = Name(c.UI.Name)
+	c.Sites = append(c.Sites, &Site{
+		Name:        c.UI.Name,
+		Upstream:    "http://" + UILocalListen,
+		Certificate: c.UI.Certificate,
+		Locked:      true,
+		ui:          true,
+	})
 }
 
 // Managed is managed.yaml: what the UI adds.
@@ -146,6 +197,8 @@ type Site struct {
 	ShortName bool `yaml:"short_name,omitempty"`
 	// Locked is set for entries from config.yaml.
 	Locked bool `yaml:"-"`
+	// ui is set on the site the ui section adds.
+	ui bool
 }
 
 // HTTPS reports whether the site is served over HTTPS.
@@ -164,6 +217,7 @@ func Load(p Paths) (*Config, error) {
 	}
 	c.Merge(m)
 	c.normalize()
+	c.addUISite()
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
@@ -276,6 +330,7 @@ func Parse(r io.Reader) (*Config, error) {
 		}
 	}
 	c.normalize()
+	c.addUISite()
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
@@ -304,6 +359,17 @@ func (c *Config) Site(name string) *Site {
 
 // Marshal writes v (a Config or a Managed) as YAML.
 func Marshal(v any) ([]byte, error) {
+	if c, ok := v.(*Config); ok {
+		// The ui section's site is derived, not written.
+		cp := *c
+		cp.Sites = nil
+		for _, s := range c.Sites {
+			if !s.ui {
+				cp.Sites = append(cp.Sites, s)
+			}
+		}
+		v = &cp
+	}
 	var b bytes.Buffer
 	enc := yaml.NewEncoder(&b)
 	enc.SetIndent(2)
@@ -396,6 +462,9 @@ func (c *Config) Validate() error {
 	}
 	if ip, err := netip.ParseAddr(c.Address); err != nil || ip.Zone() != "" {
 		bad("address %q is not an IP address", c.Address)
+	}
+	if c.UI != nil && c.UI.Certificate == "" {
+		bad("ui: a certificate is required (the UI takes a password)")
 	}
 	certs := map[string]bool{}
 	for i, x := range c.Certificates {

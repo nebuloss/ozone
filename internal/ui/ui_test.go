@@ -335,3 +335,21 @@ func TestLoginLockout(t *testing.T) {
 		t.Fatalf("not locked out: %d", code)
 	}
 }
+
+func TestProxyHeadersTrustedFromAgentOnly(t *testing.T) {
+	req := func(remote string, h map[string]string) *http.Request {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = remote
+		for k, v := range h {
+			r.Header.Set(k, v)
+		}
+		return r
+	}
+	fwd := map[string]string{"X-Forwarded-For": "10.0.40.5", "X-Forwarded-Proto": "https"}
+	if r := req("127.0.0.1:5000", fwd); clientOf(r) != "10.0.40.5" || !overHTTPS(r) {
+		t.Error("headers from the agent ignored")
+	}
+	if r := req("10.0.50.20:5000", fwd); clientOf(r) != "10.0.50.20" || overHTTPS(r) {
+		t.Error("headers from a direct client trusted")
+	}
+}

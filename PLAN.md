@@ -194,8 +194,9 @@ paths of its files: ozone never issues one.
   running config stays if it fails.
 - `ozone status`: the agent's own checks (served certificate, DNS answer
   per site, upstream reachability, counters).
-- **Web UI** (`ozone ui`, `ozone-ui.service`, on 127.0.0.1:2080, published
-  by the agent as one of its own HTTPS sites): add, edit and remove sites,
+- **Web UI** (`ozone ui`, `ozone-ui.service`): on `http://<address>:2080`
+  until `config.yaml` gives it a name (`ui: {name, certificate}`), then on
+  127.0.0.1:2080, published by the agent as one of its own HTTPS sites. Add, edit and remove sites,
   switch HTTPS on by picking a certificate, declare certificates by their
   file paths. Entries from `/etc/ozone/config.yaml` are shown locked; the
   UI writes only `/var/lib/ozone/managed.yaml`. A change is validated

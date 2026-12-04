@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -212,10 +213,10 @@ func (s *sessions) recent(client string) []time.Time {
 }
 
 // clientOf is the client address used for login throttling: the
-// X-Forwarded-For set by the agent proxying the UI, when it came through a
-// trusted proxy, else the connection's address.
-func clientOf(r *http.Request, trustProxy bool) string {
-	if trustProxy {
+// X-Forwarded-For set by the agent when it proxies the UI (the connection
+// then comes from loopback), else the connection's address.
+func clientOf(r *http.Request) string {
+	if viaAgent(r) {
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 			parts := strings.Split(xff, ",")
 			return strings.TrimSpace(parts[len(parts)-1])
@@ -226,6 +227,24 @@ func clientOf(r *http.Request, trustProxy bool) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// viaAgent reports whether the request was proxied by the agent itself.
+// Headers from anyone else are never trusted.
+func viaAgent(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.Unmap().IsLoopback()
+}
+
+// overHTTPS reports whether the browser reached the UI over HTTPS, so the
+// session cookie is marked Secure. On the plain-HTTP fallback (no ui site
+// yet) it can't be.
+func overHTTPS(r *http.Request) bool {
+	return r.TLS != nil || (viaAgent(r) && r.Header.Get("X-Forwarded-Proto") == "https")
 }
 
 func validCSRF(se *session, r *http.Request) bool {

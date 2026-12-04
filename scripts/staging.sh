@@ -235,7 +235,7 @@ step "web UI"
 # certificate picked from the list, another one left on plain HTTP.
 check "ozone passwd writes the account" bash -c "echo 'staging password 1' | '$OZONE' passwd --user admin --password-file '$T/ui.passwd'"
 "$OZONE" ui --listen 127.0.0.2:2080 --config "$T/srv.yaml" --managed "$T/srv.managed.yaml" \
-	--password-file "$T/ui.passwd" --insecure-cookie >>"$T/ui.log" 2>&1 &
+	--password-file "$T/ui.passwd" >>"$T/ui.log" 2>&1 &
 pids+=($!)
 UI=http://127.0.0.2:2080
 uicurl() { curl -s --max-time 30 -b "$T/jar" -c "$T/jar" "$@"; }

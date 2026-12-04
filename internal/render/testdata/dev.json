@@ -40,7 +40,8 @@
               "match": [
                 {
                   "host": [
-                    "forgejo.dev.patapouf.club"
+                    "forgejo.dev.patapouf.club",
+                    "proxy.dev.patapouf.club"
                   ]
                 }
               ],
@@ -84,6 +85,35 @@
                 }
               ],
               "terminal": true
+            },
+            {
+              "handle": [
+                {
+                  "handler": "subroute",
+                  "routes": [
+                    {
+                      "handle": [
+                        {
+                          "handler": "reverse_proxy",
+                          "upstreams": [
+                            {
+                              "dial": "127.0.0.1:2080"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "match": [
+                {
+                  "host": [
+                    "proxy.dev.patapouf.club"
+                  ]
+                }
+              ],
+              "terminal": true
             }
           ],
           "tls_connection_policies": [
@@ -95,7 +125,8 @@
               },
               "match": {
                 "sni": [
-                  "forgejo.dev.patapouf.club"
+                  "forgejo.dev.patapouf.club",
+                  "proxy.dev.patapouf.club"
                 ]
               }
             }

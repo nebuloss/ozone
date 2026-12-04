@@ -43,13 +43,8 @@ type Config struct {
 	Apply func(ctx context.Context, c *agentcfg.Config) error
 	// Status writes the agent's checks and returns the problem count.
 	Status func(ctx context.Context, p agentcfg.Paths, out io.Writer) (int, error)
-	// SecureCookie marks the session cookie Secure (the UI is reached
-	// through HTTPS). Off only for local tests.
-	SecureCookie bool
-	// TrustProxy takes the client address from X-Forwarded-For.
-	TrustProxy bool
-	Logger     *slog.Logger
-	Now        func() time.Time
+	Logger *slog.Logger
+	Now    func() time.Time
 }
 
 // Server is the UI.
@@ -182,7 +177,7 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
-	client := clientOf(r, s.cfg.TrustProxy)
+	client := clientOf(r)
 	if s.sessions.locked(client) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		s.render(w, "login", nil, page{Title: "Log in", Error: "Too many failed attempts; wait 15 minutes."})
@@ -198,7 +193,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	id, _ := s.sessions.create(s.account.user)
 	http.SetCookie(w, &http.Cookie{
-		Name: cookieName, Value: id, Path: "/", HttpOnly: true, Secure: s.cfg.SecureCookie,
+		Name: cookieName, Value: id, Path: "/", HttpOnly: true, Secure: overHTTPS(r),
 		SameSite: http.SameSiteStrictMode, MaxAge: int(sessionMaxAge / time.Second),
 	})
 	s.cfg.Logger.Info("login", "user", s.account.user, "client", client)
@@ -207,7 +202,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request, _ *session) {
 	s.sessions.delete(r)
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: s.cfg.SecureCookie})
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: overHTTPS(r)})
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 

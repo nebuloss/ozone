@@ -36,22 +36,21 @@ func init() {
 		Short: "Serve the agent's web UI",
 		Long: "Serves the web UI on a local address: add sites, switch HTTPS on by picking a certificate, declare certificates. " +
 			"Entries from config.yaml are shown locked; the UI writes managed.yaml and applies every change at once. " +
-			"Publish it as a site of the agent itself (upstream http://127.0.0.1:2080).",
+			"With a ui section in config.yaml (name and certificate), the agent publishes it over HTTPS and it listens on 127.0.0.1:2080; " +
+			"without one, it listens on 0.0.0.0:2080 over plain HTTP, like NPM's port 81, until a name is set. Restart it after changing the ui section.",
 		CobraFunc: func(cmd *cobra.Command) {
 			f := cmd.Flags()
-			f.String("listen", "127.0.0.1:2080", "address to listen on")
+			f.String("listen", "", "address to listen on (default: 127.0.0.1:2080 when config.yaml publishes the UI as a site, 0.0.0.0:2080 otherwise)")
 			f.StringP("config", "c", agentcfg.DefaultConfig, "the agent's configuration (locked entries)")
 			f.StringP("managed", "m", agentcfg.DefaultManaged, "the file the UI writes")
 			f.String("password-file", DefaultPasswordFile, "the account, written by `ozone passwd`")
-			f.Bool("insecure-cookie", false, "don't mark the session cookie Secure (only for plain-HTTP tests)")
 			cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 				listen, _ := f.GetString("listen")
 				var p agentcfg.Paths
 				p.Config, _ = f.GetString("config")
 				p.Managed, _ = f.GetString("managed")
 				pw, _ := f.GetString("password-file")
-				insecure, _ := f.GetBool("insecure-cookie")
-				return runUI(listen, p, pw, !insecure)
+				return runUI(listen, p, pw)
 			}
 		},
 	})
@@ -73,8 +72,20 @@ func init() {
 	})
 }
 
-func runUI(listen string, p agentcfg.Paths, passwordFile string, secure bool) error {
+func runUI(listen string, p agentcfg.Paths, passwordFile string) error {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	url := ""
+	if c, err := agentcfg.Load(p); err == nil {
+		if listen == "" {
+			listen = c.UIListen()
+		}
+		url = c.UIURL()
+	} else {
+		logger.Warn("configuration doesn't load; the UI shows why", "err", err)
+	}
+	if listen == "" {
+		listen = agentcfg.UIOpenListen
+	}
 	srv, err := ui.New(ui.Config{
 		Paths:        p,
 		PasswordFile: passwordFile,
@@ -84,9 +95,7 @@ func runUI(listen string, p agentcfg.Paths, passwordFile string, secure bool) er
 		Status: func(ctx context.Context, p agentcfg.Paths, out io.Writer) (int, error) {
 			return agentcmd.Status(ctx, p, out, time.Now())
 		},
-		SecureCookie: secure,
-		TrustProxy:   true,
-		Logger:       logger,
+		Logger: logger,
 	})
 	if err != nil {
 		return err
@@ -107,7 +116,7 @@ func runUI(listen string, p agentcfg.Paths, passwordFile string, secure bool) er
 		defer cancel()
 		_ = hs.Shutdown(shut)
 	}()
-	logger.Info("ui listening", "addr", listen, "config", p.Config, "managed", p.Managed)
+	logger.Info("ui listening", "addr", listen, "open", url, "config", p.Config, "managed", p.Managed)
 	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

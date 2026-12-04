@@ -9,9 +9,11 @@ ConditionPathExists=/etc/ozone/ui.passwd
 [Service]
 User=ozone
 Group=ozone
-# Local only: publish it as one of the agent's own sites, with HTTPS, e.g.
-#   - {name: ozone.dev.patapouf.club, upstream: "http://127.0.0.1:2080", certificate: dev}
-ExecStart=/usr/local/bin/ozone ui --listen 127.0.0.1:2080
+# With `ui: {name: proxy.dev.patapouf.club, certificate: dev}` in
+# config.yaml the agent publishes it over HTTPS and it listens on
+# 127.0.0.1:2080. Without it: 0.0.0.0:2080, plain HTTP, like NPM's port 81.
+# Restart this unit after changing the ui section.
+ExecStart=/usr/local/bin/ozone ui
 Restart=on-failure
 RestartSec=2s
 

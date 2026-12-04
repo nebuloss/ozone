@@ -20,3 +20,5 @@ certificates:
   - {name: dev, cert: /certs/dev/fullchain.pem, key: /certs/dev/privkey.pem}
 sites:
   - {name: forgejo.dev.patapouf.club, upstream: "http://10.0.50.7:3000", certificate: dev}
+# The web UI, published by the agent itself (without this: http://10.0.50.1:2080).
+ui: {name: proxy.dev.patapouf.club, certificate: dev}

@@ -63,14 +63,19 @@ What `config.yaml` lists is locked. The web UI adds its own entries to
 
 ```sh
 ozone passwd                     # the one account, argon2id
-systemctl restart ozone-ui       # listens on 127.0.0.1:2080
+systemctl restart ozone-ui
 ```
 
-Publish it as one of the agent's sites, with HTTPS:
+Until it has a name, the UI listens on every address, port 2080, over
+plain HTTP, like NPM's port 81: open `http://<agent address>:2080/`. Then
+give it its own site in `config.yaml` and restart it:
 
 ```yaml
-  - {name: ozone.dev.patapouf.club, upstream: "http://127.0.0.1:2080", certificate: dev}
+ui: {name: proxy.dev.patapouf.club, certificate: dev}
 ```
+
+The agent then serves it over HTTPS (its DNS name included), and the UI
+moves to 127.0.0.1:2080, reachable only through the agent.
 
 Each change is checked against the whole configuration (the certificate
 must load and cover the name) and applied at once; if the agent refuses

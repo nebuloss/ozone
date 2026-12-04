@@ -151,6 +151,6 @@ if [ "$WITH_SYSTEMD" -eq 1 ]; then
 		say "then: ozone check && ozone apply"
 	fi
 	if ! $SUDO test -f /etc/ozone/ui.passwd; then
-		say "web UI: ozone passwd && systemctl restart $SERVICE-ui (it listens on 127.0.0.1:2080)"
+		say "web UI: ozone passwd && systemctl restart $SERVICE-ui, then open http://<this address>:2080/"
 	fi
 fi

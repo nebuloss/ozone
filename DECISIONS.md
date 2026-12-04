@@ -3,6 +3,22 @@
 Every deviation from PLAN.md, and every choice the plan leaves open, with
 the reason. Newest first.
 
+## 2026-11-30: how the web UI is reached
+
+- **`ui: {name, certificate}` in `config.yaml`** publishes the UI as a
+  locked site of the agent (DNS name, HTTPS, status checks like any site);
+  the UI then listens on 127.0.0.1:2080 only.
+- **Without it, the UI listens on 0.0.0.0:2080 over plain HTTP**, like NPM's
+  port 81, so a fresh agent can be managed before it has a name. The
+  password crosses the zone's LAN in clear in that mode: set the name
+  first on any agent that matters.
+- The session cookie is marked Secure exactly when the browser came over
+  HTTPS, and `X-Forwarded-*` headers are trusted only from loopback (the
+  agent), so a direct client can't dodge login throttling.
+- The name lives in `config.yaml`, not in the UI: changing how the UI is
+  reached from the UI could lock its user out. Changing it needs a restart
+  of `ozone-ui`.
+
 ## 2026-11-30: certificates per site, and a web UI per agent
 
 - **HTTPS is chosen per site by naming a certificate**, as in NPM. A

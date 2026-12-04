@@ -209,6 +209,9 @@ func finish(ctx context.Context, a *admin, c *agentcfg.Config, line func(bool, s
 			for _, r := range st.UpstreamFailures {
 				parts = append(parts, fmt.Sprintf("failures %s %d", r.Key, r.Value))
 			}
+			if len(parts) == 0 {
+				parts = []string{"none yet"}
+			}
 			fmt.Fprintf(out, "     DNS queries since start: %s\n", strings.Join(parts, ", "))
 		}
 	}
