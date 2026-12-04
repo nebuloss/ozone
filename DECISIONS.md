@@ -3,6 +3,38 @@
 Every deviation from PLAN.md, and every choice the plan leaves open, with
 the reason. Newest first.
 
+## 2026-11-27: self-contained agents, adm-dns as the VPN resolver
+
+Design revised after v0.2.0; PLAN.md rewritten.
+
+- **No controller.** Each agent owns `/etc/ozone/agent.yaml` and builds its
+  own Caddy config (`ozone check`, `ozone apply`). The central
+  `sites.yaml`, the private CA, enrollment and mTLS pushes on port 2021
+  are dropped: they added a container, keys and cross-zone rules to save
+  editing a few files that rarely change. Kept in git history (v0.2.0).
+- **Five agents:** adm-agent (ADMIN), dmz-adm-agent and dmz-agent (DMZ),
+  dev-agent (DEV), srv-agent (SERVER).
+- **DMZ admin UIs move to dmz-adm-agent, in the DMZ.** ADMIN stops opening
+  connections into DMZ apps; the admin traffic to them stays in the DMZ.
+  It gets its own `*.dmz` certificate: the `*.admin` key never goes to the
+  DMZ.
+- **adm-dns stays, as the resolver of ADMIN and VPN clients.** It forwards
+  each suffix to its agent. Its queries to the lower agents leave through
+  a peer on the Management VPN (10.0.40.2), so they come from the zone
+  allowed to reach everything, and a UniFi rule limits that peer to port
+  53 on the agents. ADMIN itself never talks down; nothing below can query
+  adm-dns.
+- **dmz-singbox was rejected for that role:** internet-facing and in the
+  DMZ, the worst place for a VPN identity.
+- **One view for everyone at adm-dns.** ADMIN and VPN clients get the same
+  answers: the firewall, not hidden names, decides what is reachable.
+  adm-dns still refuses clients outside ADMIN and VPN.
+- **Clients don't follow DNS referrals**, and WireGuard's several `DNS =`
+  entries are fallbacks, not per-domain routes; one forwarding resolver
+  is the only setup that works on every client.
+- **Cache for internet answers only:** answers from other agents are
+  always fresh, so a change is visible everywhere at once.
+
 ## 2026-11-27: status, web UI, staging
 
 - **Every check goes through the agent's mTLS admin endpoint** (module

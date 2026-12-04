@@ -1,20 +1,23 @@
 # Plan: ozone, a reverse proxy and DNS per zone, built on Caddy
 
-Status: phase 0 (build) started 2026-11-27. This file is the reference copy of the plan.
+Status: phase 0 built (v0.2.0, 2026-11-27); design revised 2026-11-27 to
+self-contained agents (see "Changes from the first plan"). This file is the
+reference copy of the plan.
 
 ## Goal
 
-Replace the four Nginx Proxy Managers and the internal DNS records with one
-tool where **declaring a site also declares its DNS name**. Each trust zone
-keeps its own reverse proxy and its own DNS. AdGuard stays only as a filter
-for USER and holds no names.
+Replace the four Nginx Proxy Managers and the hand-written internal DNS
+records with one tool where **declaring a site also declares its DNS
+name**. Each trust zone keeps its own reverse proxy and its own DNS, and
+**no zone ever opens a connection to a more trusted one**.
 
 What this removes:
 
 - the home-name list in AdGuard and in adm-dns;
 - the `*.dev`, `*.admin` and `*.dmz` rules in AdGuard;
-- adm-dns (Unbound) as a separate container;
-- the AdGuard DEV profile and the "srv-adguard to Zeetim DNS" traffic route;
+- the AdGuard DEV profile (Zeetim names move to dev-agent);
+- the rule "ADMIN adm-npm to DMZ: allow admin UIs" (ADMIN stops reaching
+  into DMZ apps);
 - NPM's hand-written nginx files and its token-handling quirks.
 
 What stays as it is:
@@ -23,322 +26,280 @@ What stays as it is:
   token. The agents read the certificate files, read-only.
 - **dmz-haproxy** stays the internet entry point.
 - **Cloudflare** holds the public zone.
-- The zone boundaries and the UniFi and Proxmox firewalls stay. A few DNS
-  and admin-API rules are added.
+- **adm-dns** (Unbound, CT 104, 10.0.0.9) stays, with a new role: the
+  resolver of ADMIN and of VPN clients, forwarding each suffix to its
+  agent.
+- **AdGuard** stays as USER's filtering resolver.
+- The zone boundaries and the UniFi and Proxmox firewalls stay.
 
 ## Target architecture
 
-```
-                         ozone controller (ADMIN, web UI)
-                         source of truth: sites.yaml
-                         pushes config over mTLS, never receives connections from other zones
-                    .-------------------+--------------------+------------------.
-                    v                   v                    v                  v
-             adm-agent 10.0.0.4   dev-agent 10.0.50.1   srv-agent 10.0.10.1   dmz-agent 10.0.60.2
-             proxy + DNS          proxy + DNS           proxy + DNS           proxy only
-             *.admin, *.dmz       *.dev                 home names            public sites
-```
+Five agents, each **self-contained**: one config file on the agent, no
+central controller, nothing pushed from outside.
 
-adm-agent also serves the DMZ apps' admin UIs (`*.dmz`), so administering a
-public site never goes through a network users or the internet can reach.
-dmz-agent stays as small as possible: public sites only, no DNS.
+| Agent | Zone | Address | Serves (HTTP) | DNS |
+|---|---|---|---|---|
+| adm-agent | ADMIN | 10.0.0.4 (takes over adm-npm) | `*.admin.patapouf.club`: pve, unifi, warpgate, BMCs, certs | authoritative for `admin.patapouf.club` |
+| dmz-adm-agent | DMZ | 10.0.60.5 (new, to confirm free) | `*.dmz.patapouf.club`: the DMZ apps' admin UIs | authoritative for `dmz.patapouf.club` |
+| dmz-agent | DMZ | 10.0.60.2 (takes over dmz-npm) | public sites, behind haproxy (PROXY v2) | none |
+| dev-agent | DEV | 10.0.50.1 (takes over dev-npm) | `*.dev.patapouf.club` | authoritative for `dev.patapouf.club`; forwards Zeetim zones |
+| srv-agent | SERVER | 10.0.10.1 (takes over srv-npm) | home names (`vault.patapouf.club`, ...), short names | explicit for `patapouf.club` |
 
-Each agent is **one Caddy binary** with ozone's modules compiled in. It
-takes over the address of the NPM it replaces, so certificates, firewall
-rules and haproxy don't change.
+```
+             VPN clients ─┐        ADMIN clients
+                          v              v
+                    adm-dns 10.0.0.9 (Unbound, ADMIN)
+                          │  peer on the Management VPN (10.0.40.2),
+                          │  limited to port 53 on the agents
+        ┌──────────┬──────┴──────┬───────────────┐
+        v          v             v               v
+   adm-agent  dmz-adm-agent   dev-agent       srv-agent       (+ Cloudflare
+   admin.     dmz.            dev.            patapouf.club     for the rest)
+```
 
 ### DNS: who answers what
 
-The rule is by suffix, the most specific suffix wins, and each resolver
-sends each suffix straight to its owner:
+Every resolver sends each suffix straight to its owner; the most specific
+suffix wins.
 
-| Network | DNS handed out by DHCP | Answers itself | Forwards |
+| Clients | DNS handed out | Answers itself | Forwards |
 |---|---|---|---|
-| USER | AdGuard 10.0.10.10 (filtering only) | nothing | `patapouf.club` to srv-agent, rest to Cloudflare |
+| ADMIN, VPN | adm-dns 10.0.0.9 | nothing | `admin.` to adm-agent; `dmz.` to dmz-adm-agent; `dev.` to dev-agent; `patapouf.club` to srv-agent; `zeetim.com`, `insia.net` to Zeetim DNS; rest to Cloudflare over TLS |
 | SERVER | srv-agent 10.0.10.1 | home names | rest to Cloudflare |
-| DEV | dev-agent 10.0.50.1 | `*.dev.patapouf.club` | `patapouf.club` to srv-agent; `zeetim.com`, `insia.net` to Zeetim DNS; rest to Cloudflare |
-| ADMIN, VPN | adm-agent 10.0.0.4 | `*.admin`, `*.dmz` | `dev.patapouf.club` to dev-agent; `patapouf.club` to srv-agent; rest to Cloudflare |
+| DEV | dev-agent 10.0.50.1 | `*.dev.patapouf.club` | `patapouf.club` to srv-agent; `zeetim.com`, `insia.net` to Zeetim DNS (no fallback); rest to Cloudflare |
+| USER | AdGuard 10.0.10.10 (filtering) | nothing | `patapouf.club` to srv-agent; rest to Cloudflare |
 | DMZ, IOT, GUEST, TEST, ISP | gateway | nothing | public only |
 
 How each agent answers:
 
-- **Names for its own sites**: it answers with its own address, which is
-  where the sites are served.
-- **Names under a zone it owns but without a site**: NXDOMAIN, so typos
-  fail fast instead of leaking to Cloudflare.
-- **Names under `patapouf.club` that srv-agent doesn't own**: srv-agent
-  asks Cloudflare, so public sites come back with the WAN IP and NAT
-  loopback takes them to haproxy.
-- **Everything else**: forwarded to the configured upstream.
+- **Names of its own sites**: its own address, where the sites are
+  served. A site added to an agent is in its DNS by construction.
+- **Other names under an authoritative zone**: NXDOMAIN, so typos fail
+  fast instead of leaking to Cloudflare.
+- **Other names under `patapouf.club` on srv-agent** (explicit mode):
+  forwarded to Cloudflare, so public sites come back with the WAN IP and
+  NAT loopback takes them to haproxy.
 
-That gives this visibility:
+Visibility:
 
 | Asker | Sees |
 |---|---|
 | USER, SERVER | home + public |
 | DEV | dev + home + public + Zeetim |
-| ADMIN, VPN | admin + dmz + dev + home + public |
+| ADMIN, VPN | admin + dmz + dev + home + public + Zeetim |
 
-- **Admin names (`*.admin`, `*.dmz`) exist only inside adm-agent.** No
-  other agent or resolver knows them, so a compromised SERVER or DEV can't
-  leak or hijack them.
-- **DNS queries only flow towards less trusted zones**: ADMIN to DEV to
-  SERVER, then the internet.
+- **Admin and dmz names exist only in adm-agent, dmz-adm-agent and
+  adm-dns.** Nothing below ADMIN can query adm-dns, and dmz-adm-agent only
+  answers adm-dns.
+- **ADMIN and VPN get the same answers.** Hiding names isn't the
+  protection; the firewall is. adm-dns only refuses clients outside ADMIN
+  and VPN, so it is never an open resolver.
+
+### adm-dns as the VPN resolver
+
+- **Listens on 10.0.0.9 only.** ADMIN clients and VPN clients both reach
+  it there (VPN clients through the gateway, from 10.0.40.0/24).
+  `access-control` allows 10.0.0.0/24 and 10.0.40.0/24, refuses the rest.
+- **A peer on the Management VPN** (10.0.40.2), used for outgoing queries
+  only. Its `AllowedIPs` lists **only the agents' addresses** (10.0.60.5,
+  10.0.50.1, 10.0.10.1): queries to them leave through the tunnel with a
+  VPN source address. Everything else, replies to clients included, uses
+  eth0. 10.0.40.0/24 must never be in `AllowedIPs`, or replies to VPN
+  clients would leave through the tunnel and be dropped.
+- **Restricted peer**: a UniFi rule, placed before the VPN allow rules,
+  lets 10.0.40.2 reach only port 53 on the agents and blocks the rest. The
+  peer is a DNS forwarder, never a second owner.
+- **Config**: one `forward-zone` per suffix (table above), `private-domain`
+  for `patapouf.club`, `zeetim.com` and `insia.net` (their answers are
+  private addresses), `domain-insecure` for the Zeetim zones. The
+  hand-written `local-data` list goes away, except temporary overrides
+  like `hermes.insia.net`.
+- **VPN clients keep `DNS = 10.0.0.9`.** WireGuard accepts several DNS
+  servers, but only as fallbacks for every name, not one per domain, so
+  one resolver that forwards is the only portable setup (Android and iOS
+  can't route DNS per domain).
 
 ## Components
 
-### 1. Caddy module `zonedns` (a Caddy app)
+### 1. Caddy module `zonedns` (done)
 
 A DNS server inside Caddy, written with `codeberg.org/miekg/dns` (v2).
 
-- **Listeners**: UDP and TCP on port 53, opened through Caddy's
-  `NetworkAddress.Listen`, so a config reload keeps the sockets and DNS
-  never stops during a reload.
-- **Records come from the proxy config itself.** At provisioning, the app
-  reads the host names of the Caddy `http` app's routes that match its
-  `zones`, and answers them with `answer_ipv4`. A site added to the proxy
-  is therefore in DNS by construction. Extra static records (e.g. the gateway
-  or the Proxmox host) can be listed in `records`.
-- **Zones**: the suffixes the agent is authoritative for. Owned names
-  without a site get NXDOMAIN, with a proper SOA record in the authority
-  section, so negative answers are cached correctly.
-- **Forwarders**: a list of `suffix -> upstreams`, longest match first, plus
-  a default upstream.
-  - Upstream types: plain DNS (`udp`/`tcp`) and DNS over TLS.
-  - Several upstreams per forwarder, with failover. A forwarder that doesn't
-    answer within its timeout fails over to the next upstream, then to the
-    default, so a lower agent being down only loses its own names.
-  - `no_fallback` on a forwarder stops that last step, for private
-    suffixes (Zeetim's) that must never be asked of a public resolver.
-- **Access control**: a list of allowed source networks per listener. Any
-  other client is refused, so it's never an open resolver. Plus a per-client
-  rate limit.
-- **Cache**: a small LRU cache that respects TTLs, for forwarded answers only.
-- **DNSSEC**: the DO and AD bits are passed through. Validation stays with
-  the upstream (Cloudflare and Quad9 validate).
-- **Observability**:
-  - in-process counters (queries by result, upstream failures), no
-    Prometheus; the controller reads them through the agent and shows them
-    on its status page;
-  - an optional query log in Caddy's structured log, off by default.
+- **Records come from the proxy config.** The host names of the `http`
+  app's routes that fall in the agent's zones are answered with its
+  address. Static records can be added.
+- **Zones**: `authoritative` (unknown names get NXDOMAIN with a SOA) or
+  `explicit` (unknown names are forwarded). Names above owned names get
+  NODATA.
+- **Forwarders**: suffix to upstreams (UDP, TCP, DNS over TLS), longest
+  match first, failover between upstreams, then the default upstreams
+  unless `no_fallback` is set.
+- **Access list and per-client rate limit**; loopback is exempt.
+- **Cache**: TTL-aware LRU. To change: **internet answers only** (default
+  upstreams); answers from other agents and private forwarders are never
+  cached, so a change is visible everywhere at once.
+- **Sockets kept across reloads**: one socket per address while any config
+  uses it, so no query is lost during a reload.
+- **Counters** in process; an optional query log.
 
-Example of the app's config (the controller generates it, nobody writes it
-by hand):
+### 2. Caddy module `certwatch` (done)
 
-```json
-"zonedns": {
-  "listen": ["udp/10.0.10.1:53", "tcp/10.0.10.1:53"],
-  "allow": ["10.0.10.0/24", "10.0.50.1/32", "10.0.0.4/32", "10.0.10.10/32"],
-  "zones": [{"name": "patapouf.club", "mode": "explicit"}],
-  "answer_ipv4": "10.0.10.1",
-  "records": [],
-  "forwarders": [],
-  "default_upstreams": [{"proto": "tls", "addr": "1.1.1.1:853", "server_name": "cloudflare-dns.com"},
-                        {"proto": "tls", "addr": "9.9.9.9:853", "server_name": "dns.quad9.net"}]
-}
+Watches the certificate files (fsnotify plus a check every minute) and
+reloads Caddy's saved config when their content changes. A rejected
+reload is retried. Replaces the `certs-reload` path unit on pve.
+
+### 3. Agent config and command (to do)
+
+Each agent reads `/etc/ozone/agent.yaml` and builds its own Caddy config
+(the rendering code that exists today, moved into the agent):
+
+```yaml
+name: srv
+address: 10.0.10.1
+certs: /certs
+zones:
+  - {suffix: patapouf.club, dns: explicit}
+dns:
+  allow: [10.0.10.0/24, 10.0.50.1, 10.0.40.2]    # SERVER (AdGuard included), dev-agent, adm-dns's VPN peer
+  forwarders: []
+  upstreams:
+    - {proto: tls, addr: "1.1.1.1:853", server_name: cloudflare-dns.com}
+    - {proto: tls, addr: "9.9.9.9:853", server_name: dns.quad9.net}
+sites:
+  - {name: vault.patapouf.club, upstream: "https://10.0.10.7:8000", tls_insecure_upstream: true, short_name: true}
 ```
 
-- **`mode: explicit`**, used by srv-agent: it answers only its own
-  site names, and forwards every other name under the zone to the upstream
-  (that's how public sites keep resolving).
-- **`mode: authoritative`** (the default), used by dev-agent and adm-agent: any
-  name under the zone without a site gets NXDOMAIN.
+- `ozone check`: validate the file (every site under one of the agent's
+  suffixes, unique names, valid upstreams).
+- `ozone apply`: validate, render and load into the local Caddy; the
+  running config stays if it fails.
+- `ozone status`: the agent's own checks (served certificate, DNS answer
+  per site, upstream reachability, counters).
+- Edited over ssh. A per-agent web UI is possible later, never on DMZ
+  agents, and reachable only from VPN.
 
-### 2. Caddy module `certwatch` (a small Caddy app)
+### 4. Agents' runtime
 
-- **Watches** the certificate files mounted at `/certs`, using `fsnotify`
-  on their directories plus a check every minute in case an event is
-  missed. Only a change of content counts (files are hashed), and a
-  renewal writing several files reloads once (5 s debounce).
-- **Reloads** the config Caddy autosaved (the one `--resume` starts from)
-  with a forced reload, so the tls app reads the new files. A rejected
-  reload leaves the running config in place and is retried at the next
-  check.
-- **Why not Caddy's own ACME:** Caddy could renew certificates itself, but
-  the token would then sit in every agent. Certimate stays the only issuer.
-- **Effect on pve:** the `certs-reload` path unit and script go away.
+- **Build**: one binary, `cmd/ozone`, built by the GitHub release
+  workflow from a `v*` tag; `scripts/install.sh --systemd` installs it.
+- **systemd**: `ozone run --resume` (last applied config after a reboot),
+  `CAP_NET_BIND_SERVICE` for 53, 80 and 443, no root.
+- **Admin API on localhost only.** No remote admin, no port 2021.
 
-### 3. Agents (one per zone)
+Per-agent specifics:
 
-- **Build**: one binary per release, `cmd/ozone` (plain `go build`, no
-  xcaddy), built by the GitHub release workflow from a `v*` tag. The same binary runs in every zone; only the config
-  differs.
-- **Runtime**:
-  - a systemd unit running `caddy run --resume`, so after a reboot or
-    restart the agent runs on its last good config even if the controller
-    is down;
-  - `AmbientCapabilities=CAP_NET_BIND_SERVICE` for ports 53, 80 and 443, so
-    Caddy doesn't run as root.
-- **Admin API**:
-  - Caddy's remote admin endpoint on port 2021, mTLS only, accepting just
-    the controller's client certificate and limited to `/load` and
-    `/config`;
-  - the local admin endpoint stays on `localhost`.
-- **Rejected configs**: a bad config is refused by Caddy, so the agent
-  keeps serving the previous one, proxy and DNS included.
+| Agent | Notes |
+|---|---|
+| adm-agent | no longer proxies DMZ admin UIs; DNS clients are adm-dns only |
+| dmz-adm-agent | own `*.dmz` certificate; reaches DMZ apps' admin ports (Proxmox firewall); DNS answers adm-dns (via its VPN address) only |
+| dmz-agent | `:443` with the `proxy_protocol` listener wrapper, accepted from haproxy 10.0.60.1 only; `:80` plain; no DNS |
+| dev-agent | Zeetim forwarders with `no_fallback`; UniFi traffic route to Zeetim DNS targets dev-agent instead of srv-adguard |
+| srv-agent | short-name redirects (`http://vault/`); AdGuard forwards `[/patapouf.club/]10.0.10.1` |
 
-Per-zone specifics:
+## Firewall
 
-| Agent | HTTP | DNS | Notes |
-|---|---|---|---|
-| adm-agent | infrastructure UIs (pve, unifi, warpgate, BMC, certs, zones) and the DMZ apps' admin UIs | `admin.patapouf.club`, `dmz.patapouf.club`, authoritative; forwarders to dev-agent and srv-agent; default upstream Cloudflare/Quad9 over TLS | replaces adm-npm and adm-dns; reaches the DMZ admin ports through the existing rule "ADMIN adm-npm to DMZ: allow admin UIs" (same address 10.0.0.4) |
-| dev-agent | dev services | `dev.patapouf.club`, authoritative; forwarders to srv-agent and Zeetim (192.168.200.19, later .20); default upstream Cloudflare | DEV is already routed through the Zeetim tunnel |
-| srv-agent | home services; short-name redirect (`http://vault/`) | home names, explicit mode; default upstream Cloudflare | AdGuard forwards `patapouf.club` here |
-| dmz-agent | public sites | none (`zonedns` not configured) | `:443` with Caddy's `proxy_protocol` listener wrapper (haproxy sends PROXY v2), `:80` plain |
-
-### 4. Controller
-
-A Go service in its own container in ADMIN (`adm-ozonectl`). Its web UI is
-published by adm-agent as `zones.admin.patapouf.club`.
-
-- **Source of truth**: one file, `sites.yaml`, that you can read, diff and
-  back up. The UI edits it and every change is committed to a local git
-  repository, so there's a history and an easy undo.
-- **Data model**: `deploy/sites.example.yaml` is the reference, and
-  `internal/model` parses it strictly (unknown fields are errors). In
-  short:
-  - `zones`: name, owning agent, suffixes, `dns` mode (`authoritative`,
-    `explicit` or `none`);
-  - `agents`: address, admin API URL, certificate directory, optional
-    `proxy_protocol` sources, and a `dns` section (allowed clients,
-    `forward_zones` it may see, extra forwarders, upstreams, static
-    records);
-  - `sites`: name, zone, upstream, plus `tls_insecure_upstream`,
-    `websocket_upstream` and `short_name`.
-
-- **Validation before any push**:
-  - each name must end with one of its zone's suffixes, and belong to the
-    most specific zone that matches (`x.dev.patapouf.club` can't be a
-    home site);
-  - home and public sites share `patapouf.club`, so a name can't be both;
-  - names must be unique;
-  - upstreams must be reachable from the agent (a TCP check through the
-    agent itself, via a tiny endpoint in `zonedns`).
-- **Rendering**: for each agent, it builds the full Caddy JSON:
-  - the `http` app, with routes, websockets and short-name redirects;
-  - the `tls` app, loading `/certs/fullchain.pem` and `privkey.pem`;
-  - `zonedns`, with zones, forwarders and access lists;
-  - `certwatch`.
-
-  Golden-file tests pin the output.
-- **Push**: a `POST /load` with the rendered config to each changed agent,
-  over mTLS. The agent applies it atomically or rejects it, and the
-  controller shows the result per agent.
-- **Trust**: a private CA on the controller; each agent is enrolled once
-  with an intermediate CA limited to its own address, which signs its
-  admin endpoint certificate. The agents pin the controller's client
-  certificate (`ozonectl ca init`, `ozonectl enroll`, `ozonectl push`).
-- **Status page**: per agent and site, through each agent's admin
-  endpoint (no other port needed):
-  - whether the agent runs the rendered config, or has changes pending;
-  - the certificate it actually serves for each name, and its expiry;
-  - a DNS self-test: each site's name asked of its own agent and of every
-    agent that forwards its zone;
-  - whether the agent can open TCP to each upstream;
-  - DNS counters.
-- **Outside-world checklist** for public sites: the controller can't touch
-  Cloudflare or Certimate (their tokens stay out of it). It shows what's
-  missing instead: "cafard.patapouf.club: no public DNS record",
-  "certificate doesn't cover x".
-- **Auth**:
-  - the UI is reachable only from ADMIN and VPN, through adm-agent;
-  - one local account, with an argon2 password hash and an HTTP-only
-    session cookie;
-  - optionally SSO through warpgate later.
-
-## Firewall changes
+UniFi (zones) and Proxmox (DMZ guests):
 
 | Rule | Why |
 |---|---|
-| adm-ozonectl to agents TCP 2021 (UniFi: ADMIN to SERVER 10.0.10.1, DEV 10.0.50.1, DMZ 10.0.60.2; Proxmox: `401.fw` allow 2021 from the controller alias) | config push, from ADMIN towards less trusted zones |
-| adm-agent to dev-agent and srv-agent UDP/TCP 53 | DNS forwarders |
-| unchanged: "ADMIN adm-npm to DMZ: allow admin UIs" and the apps' `adm_npm` Proxmox rules | adm-agent keeps 10.0.0.4 and keeps proxying the DMZ admin UIs |
-| dev-agent to srv-agent UDP/TCP 53 | replaces "DEV to SERVER AdGuard: allow DNS" |
-| delete: ADMIN to AdGuard, DEV to AdGuard DNS | no longer used |
-
-## Repository
-
-Repository `ozone` (github.com/nebuloss/ozone), checked on dev-build with
-`scripts/remote.sh`; GitHub Actions run the same checks on every push and
-build the release archives from a tag, like the other projects.
-
-```
-ozone/
-  caddy/zonedns/        Caddy app: DNS server, records from http routes, forwarders, ACL, cache
-  caddy/certwatch/      Caddy app: reload on /certs changes
-  cmd/ozone/            agent binary: Caddy with the modules compiled in
-  cmd/ozonectl/         controller binary
-  internal/model/       sites.yaml types and validation
-  internal/render/      sites -> Caddy JSON per agent (golden tests)
-  internal/push/        mTLS client for Caddy's admin API
-  internal/web/         UI: server-rendered HTML (html/template + htmx), no Node build
-  deploy/               systemd units, example sites.yaml
-  scripts/install.sh    download a release, verify it, install (and --systemd)
-  scripts/remote.sh     rsync to dev-build, build, vet, test
-  .github/workflows/    CI on push; release archives on a v* tag
-  docs/
-```
-
-- **Go**: the version Caddy currently requires.
-- **Dependencies**: Caddy v2, `codeberg.org/miekg/dns`, `fsnotify`, a YAML library and
-  `go-git` (or shelling out to `git`) for the history.
-
-## Tests
-
-| Level | What |
-|---|---|
-| Unit | `zonedns`: suffix matching (longest wins), explicit vs authoritative mode, NXDOMAIN with SOA, ACL refusal, failover between upstreams, cache TTLs, records derived from Caddy host matchers |
-| Unit | controller: validation rules, rendering (golden JSON per agent), diffing (push only changed agents) |
-| Integration | a test starts Caddy with the modules in-process, loads a rendered config, then checks DNS answers with real DNS clients and HTTP routing with an `httptest` backend, including a reload under load (no dropped DNS queries) |
-| Staging in a namespace | `scripts/staging.sh`, on dev-build and in CI: controller and agent with the real binaries in a private network namespace; enrollment, DNS (UDP, TCP), HTTPS, redirects, pushes, DNS during reloads, certificate renewal, restart, web UI |
-| Staging on the real network | each new agent runs next to its NPM on a temporary address. Every name is tested with `dig @agent` and `curl --resolve`, from each zone, before the switch |
-
-## Migration, phase by phase
-
-Each phase ends with every site and name tested from every zone, and can be
-rolled back by swapping the addresses back.
-
-| Phase | Work | Exit criteria |
-|---|---|---|
-| 0. Build | modules, controller, tests, release binary on dev-build | all tests green; a staging agent on dev-build serves a test zone |
-| 1. Controller + srv-agent | create `adm-ozonectl`; create `srv-agent` (new CT, temporary IP); import srv-npm's sites; test | home sites and DNS identical to today when queried on the temporary IP |
-| 1b. Switch SERVER | swap addresses (srv-agent takes 10.0.10.1, srv-npm parked); AdGuard upstream `[/patapouf.club/]10.0.10.1`; SERVER DHCP DNS to 10.0.10.1; remove the home-name rule from AdGuard | USER and SERVER tests pass; AdGuard holds no names |
-| 2. dev-agent | same, with dev-npm's sites, the Zeetim forwarder and DEV DHCP DNS to 10.0.50.1; remove AdGuard's DEV profile and the Zeetim traffic route | DEV resolves dev, home, public and Zeetim; USER and SERVER don't see dev |
-| 3. adm-agent | same as phase 1, with adm-npm's sites (`*.admin` and `*.dmz`); ADMIN and VPN DHCP DNS to 10.0.0.4; update the WireGuard clients' `DNS =`; retire adm-dns | ADMIN and VPN see everything; no other zone sees admin or dmz |
-| 4. dmz-agent | same, with dmz-npm's public sites, behind haproxy with PROXY v2; Proxmox firewall `401.fw` unchanged (same address) | external checks from several countries, client IP logged correctly, cdn websocket works |
-| 5. Cleanup | delete the four NPM containers, adm-dns, AdGuard's leftover rules, `certs-reload` on pve; update the docs | `docs/` describes ozone; backups of the old containers kept a month |
-
-Migrating the DMZ public side last limits the risk: by then the tool has run
-for weeks on the internal zones.
+| VPN peer 10.0.40.2 (adm-dns) to 10.0.60.5, 10.0.50.1, 10.0.10.1 UDP/TCP 53: allow; to anything else: block (before the VPN allow rules) | adm-dns forwards for ADMIN and VPN, and nothing more |
+| adm-dns 10.0.0.9 to adm-agent 10.0.0.4, 53 | same zone, direct on eth0 (not through the tunnel), no rule needed |
+| DEV to srv-agent 10.0.10.1, 53 | replaces "DEV to SERVER AdGuard: allow DNS" |
+| srv-adguard 10.0.10.10 to srv-agent 53 | same zone, no rule needed |
+| VPN to dmz-adm-agent 80/443 | admin UIs of DMZ apps; already covered by "VPN to DMZ" (built-in) |
+| Proxmox `dmz-adm-agent`: in 80/443 from VPN, in 53 from 10.0.40.2; out to each app's admin port | replaces the apps' `adm_npm` rules |
+| Proxmox each DMZ app: in admin port from dmz-adm-agent | replaces `adm_npm` |
+| delete "ADMIN adm-npm to DMZ: allow admin UIs" | ADMIN no longer reaches into the DMZ |
+| to decide: delete "ADMIN to SERVER srv-npm" and "ADMIN to DMZ haproxy" | only useful if ADMIN hosts browse home or public sites; the owner browses from the VPN |
+| delete "ADMIN to AdGuard", "DEV to AdGuard DNS" when unused | DNS moved to the agents and adm-dns |
 
 ## Certificates
 
 | Certimate workflow | Covers | Folder | Agent |
 |---|---|---|---|
-| admin | `*.admin.patapouf.club`, `*.dmz.patapouf.club` | `/rpool/certs/admin` | adm-agent |
+| admin | `*.admin.patapouf.club` **only** | `/rpool/certs/admin` | adm-agent |
+| dmz-admin (new) | `*.dmz.patapouf.club` | `/rpool/certs/dmz-admin` | dmz-adm-agent |
 | dev | `*.dev`, `*.mcp.dev` | `/rpool/certs/dev` | dev-agent |
 | home | `*.patapouf.club` | `/rpool/certs/home` | srv-agent |
 | public | apex + public sites, no wildcard | `/rpool/certs/public` | dmz-agent |
 
+The `*.admin` key must never be mounted in the DMZ: the admin workflow
+drops `*.dmz` before dmz-adm-agent exists, and adm-agent stops serving
+`*.dmz`.
+
+## Repository
+
+```
+ozone/
+  caddy/zonedns/        Caddy app: DNS for the agent's sites, forwarders, ACL, cache
+  caddy/certwatch/      Caddy app: reload on certificate changes
+  caddy/agentapi/       /ozone/* checks on the local admin API
+  cmd/ozone/            the agent: Caddy + modules + check/apply/status
+  internal/agentcfg/    agent.yaml types and validation (from internal/model)
+  internal/render/      agent.yaml -> Caddy JSON (golden tests)
+  deploy/               ozone.service, agent.yaml examples per agent
+  scripts/              install.sh, remote.sh, staging.sh
+```
+
+Rework from v0.2.0: `internal/model` becomes the per-agent `agentcfg`;
+`internal/render` takes one agent's file; `ozone check|apply|status`
+replace the controller's commands. `cmd/ozonectl`, `internal/pki`,
+`internal/push`, `internal/store`, `internal/web` and the remote admin
+rendering are removed (they stay in git history, v0.2.0).
+
+## Tests
+
+| Level | What |
+|---|---|
+| Unit | zonedns (zones, forwarders, fallback, NXDOMAIN/NODATA, ACL, cache, EDNS, truncation); agent.yaml validation; rendering (golden JSON per example agent) |
+| Integration | Caddy in process: DNS over UDP and TCP, reloads under load, certwatch reloads |
+| Staging in a namespace | `scripts/staging.sh` on dev-build and in CI: two agents plus an Unbound standing in for adm-dns; apply, DNS through forwarding, HTTPS, redirects, reloads, renewal, restart |
+| Staging on the real network | each new agent next to its NPM on a temporary address; every name tested with `dig @agent` and `curl --resolve`, from each zone, before the switch |
+
+## Migration, phase by phase
+
+Each phase ends with every site and name tested from every zone, and can
+be rolled back by swapping the addresses back.
+
+| Phase | Work | Exit criteria |
+|---|---|---|
+| 0. Build | modules, tests, release (done); rework to self-contained agents | all tests green; staging run green |
+| 1. Audit | list every site of the four NPMs and the features each uses (access lists, auth, paths, headers, upload limits) | each site maps to agent.yaml, or ozone gains the missing feature |
+| 2. srv-agent | new CT on a temporary IP; import srv-npm's sites; test; swap addresses; AdGuard `[/patapouf.club/]10.0.10.1`; SERVER DHCP DNS to 10.0.10.1 | USER and SERVER resolve and reach home sites; AdGuard holds no names |
+| 3. dev-agent | same, with Zeetim forwarders and DEV DHCP DNS to 10.0.50.1; move the Zeetim DNS traffic route to dev-agent; remove AdGuard's DEV profile | DEV resolves dev, home, public and Zeetim |
+| 4. adm-agent + adm-dns | adm-agent takes adm-npm's `*.admin` sites; adm-dns gets its VPN peer, restriction rule and forward zones | ADMIN and VPN resolve everything; nothing below sees admin names |
+| 5. dmz-adm-agent | new CT 10.0.60.5, `*.dmz` certificate, Proxmox rules; adm-dns forwards `dmz.`; delete "ADMIN adm-npm to DMZ" | DMZ admin UIs reachable from VPN only |
+| 6. dmz-agent | dmz-npm's public sites behind haproxy, PROXY v2 | external checks, client IPs logged, cdn websocket works |
+| 7. Cleanup | delete the NPMs, AdGuard's leftover rules, `certs-reload` on pve; update `docs/` | `docs/` describes ozone; old containers backed up for a month |
+
+The public side moves last: by then the tool has run for weeks on the
+internal zones.
+
 ## Decisions to confirm
 
-1. **adm-agent DNS address**: serve DNS on 10.0.0.4 (one address, but the
-   WireGuard clients' `DNS =` changes once), or give adm-agent a second
-   address 10.0.0.9 so clients don't change.
-2. **Controller placement**: its own container (recommended, restarts
-   independently of the admin proxy) or inside adm-agent.
-3. **AdGuard for USER**: it forwards `patapouf.club` to srv-agent; is
-   filtering for USER enough, or should SERVER also be filtered?
-4. **Short names in DEV and ADMIN**: search domains `dev.patapouf.club` and
-   `admin.patapouf.club` on those networks (UniFi accepts one per network),
-   or leave them as `patapouf.club`.
+1. dmz-adm-agent's address (10.0.60.5 proposed; check it's free).
+2. Whether ADMIN keeps "ADMIN to SERVER srv-npm" and "ADMIN to DMZ
+   haproxy" (only needed if ADMIN hosts browse home or public sites).
+
+## Changes from the first plan
+
+- **No controller.** The first plan had `ozonectl` holding `sites.yaml`,
+  enrolling agents with a private CA and pushing configs over mTLS on port
+  2021. Each agent now owns its file; nothing reaches an agent from
+  another zone except DNS questions. Built and released as v0.2.0, then
+  dropped.
+- **adm-dns stays**, as the resolver of ADMIN and VPN, instead of
+  adm-agent forwarding to the lower agents.
+- **DMZ admin UIs move to dmz-adm-agent** in the DMZ, instead of adm-agent
+  proxying into the DMZ.
+- **Cache for internet answers only.**
 
 ## Risks
 
 | Risk | Mitigation |
 |---|---|
-| A DNS bug in `zonedns` breaks name resolution for a whole zone | the agent keeps its last good config; DHCP hands out the gateway as a second DNS server; a staging run before each switch |
-| Caddy's admin API exposed on the network | mTLS with the controller's certificate only, a firewall rule limited to the controller, and the local endpoint on localhost |
-| Controller down | agents keep running on their last config (`--resume`); the controller is only needed for changes |
-| A Caddy upgrade breaks the module | pinned Caddy version, the integration tests run on each upgrade, rebuild with `xcaddy` |
-| Divergence between `sites.yaml` and an agent | the status page compares each agent's running config with the rendered one, and a push fixes it |
+| A DNS bug in zonedns breaks resolution for a zone | the agent keeps its last good config; DHCP hands out the gateway as a second DNS server; staging before each switch |
+| adm-dns's VPN peer is compromised | the peer is limited to port 53 on the agents by a rule placed before the VPN allow rules |
+| An agent is down | its names fail for everyone forwarding to it; private zones answer SERVFAIL rather than leaking to Cloudflare |
+| A Caddy or miekg/dns upgrade breaks a module | pinned versions; integration and staging tests on each upgrade |
+| A site needs an NPM feature ozone lacks | the phase 1 audit, before any migration |
