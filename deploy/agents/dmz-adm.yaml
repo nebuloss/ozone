@@ -1,0 +1,11 @@
+# dmz-adm-agent (DMZ): the DMZ apps' admin UIs, reachable from the VPN. It
+# never asks another zone anything: its DNS only answers adm-agent.
+name: dmz-adm
+address: 10.0.60.5
+certs: /certs                              # the *.dmz certificate only, never *.admin
+zones:
+  - {suffix: dmz.patapouf.club, dns: authoritative}
+dns:
+  allow: [10.0.40.2]                       # adm-agent's VPN peer
+sites:
+  - {name: cafard.dmz.patapouf.club, upstream: "http://10.0.60.9:8791"}

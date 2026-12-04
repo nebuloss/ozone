@@ -69,7 +69,7 @@ func TestDial(t *testing.T) {
 }
 
 func TestBadRequests(t *testing.T) {
-	for _, target := range []string{"/ozone/lookup", "/ozone/lookup?name=x&type=BOGUS", "/ozone/certificate"} {
+	for _, target := range []string{"/ozone/lookup", "/ozone/lookup?name=x&type=BOGUS", "/ozone/certificate", "/ozone/certificate?sni=x&addr=nohost"} {
 		if _, err := call(t, http.MethodGet, target); status(err) != http.StatusBadRequest {
 			t.Errorf("%s: %v", target, err)
 		}

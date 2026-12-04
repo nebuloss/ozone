@@ -1,0 +1,19 @@
+# dev-agent (DEV): the dev services. It asks srv-agent for home names (DEV
+# may reach SERVER) and Zeetim's DNS for Zeetim's zones, never Cloudflare.
+name: dev
+address: 10.0.50.1
+zones:
+  - {suffix: dev.patapouf.club, dns: authoritative}
+dns:
+  allow: [10.0.50.0/24, 10.0.40.2]         # DEV, adm-agent's VPN peer
+  forwarders:
+    - {suffix: patapouf.club, upstreams: [{addr: 10.0.10.1}]}
+    - {suffix: zeetim.com, upstreams: [{addr: 192.168.200.19}], no_fallback: true}
+    - {suffix: insia.net, upstreams: [{addr: 192.168.200.19}], no_fallback: true}
+  upstreams:
+    - {proto: tls, addr: "1.1.1.1:853", server_name: cloudflare-dns.com}
+    - {proto: tls, addr: "9.9.9.9:853", server_name: dns.quad9.net}
+  records:
+    - {name: hermes.insia.net, type: A, value: 51.159.88.242}
+sites:
+  - {name: forgejo.dev.patapouf.club, upstream: "http://10.0.50.7:3000"}

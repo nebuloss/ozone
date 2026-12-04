@@ -194,15 +194,10 @@ func TestResolveForwarding(t *testing.T) {
 		t.Errorf("calls %s", got)
 	}
 
-	// Second time from the cache, with the client's ID.
+	// Forwarded names are never cached: asked again, asked again upstream.
 	ex.calls = nil
-	q := query("HOST.corp.", dns.TypeA)
-	resp, result = r.resolve(context.Background(), lan, q)
-	if result != resultCache || len(ex.calls) != 0 || resp.ID != q.ID || resp.Question[0].Header().Name != "HOST.corp." {
-		t.Errorf("cache: result %s calls %v id %d/%d q %v", result, ex.calls, resp.ID, q.ID, resp.Question)
-	}
-	if resp.UDPSize != 0 {
-		t.Errorf("EDNS added for a client without it: udp %d", resp.UDPSize)
+	if _, result = r.resolve(context.Background(), lan, query("host.corp.", dns.TypeA)); result != resultForwarded || len(ex.calls) == 0 {
+		t.Errorf("forwarder answer served from the cache: %s %v", result, ex.calls)
 	}
 
 	// The explicit zone forwards names it does not own.
@@ -211,10 +206,19 @@ func TestResolveForwarding(t *testing.T) {
 		t.Errorf("explicit zone: %s %v", result, answers(resp))
 	}
 
-	// Anything else goes to the defaults.
+	// Anything else goes to the defaults, and is cached.
 	resp, result = r.resolve(context.Background(), lan, query("example.org.", dns.TypeA))
 	if result != resultForwarded || len(resp.Answer) != 1 {
 		t.Errorf("default: %s %v", result, answers(resp))
+	}
+	ex.calls = nil
+	q := query("EXAMPLE.org.", dns.TypeA)
+	resp, result = r.resolve(context.Background(), lan, q)
+	if result != resultCache || len(ex.calls) != 0 || resp.ID != q.ID || resp.Question[0].Header().Name != "EXAMPLE.org." {
+		t.Errorf("cache: result %s calls %v id %d/%d q %v", result, ex.calls, resp.ID, q.ID, resp.Question)
+	}
+	if resp.UDPSize != 0 {
+		t.Errorf("EDNS added for a client without it: udp %d", resp.UDPSize)
 	}
 }
 

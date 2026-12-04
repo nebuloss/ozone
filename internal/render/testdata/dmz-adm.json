@@ -1,0 +1,121 @@
+{
+  "admin": {
+    "config": {
+      "persist": true
+    },
+    "listen": "localhost:2019",
+    "origins": [
+      "localhost:2019"
+    ]
+  },
+  "apps": {
+    "certwatch": {
+      "paths": [
+        "/certs"
+      ]
+    },
+    "http": {
+      "servers": {
+        "http": {
+          "automatic_https": {
+            "disable": true
+          },
+          "listen": [
+            "10.0.60.5:80"
+          ],
+          "routes": [
+            {
+              "handle": [
+                {
+                  "handler": "static_response",
+                  "headers": {
+                    "Location": [
+                      "https://{http.request.host}{http.request.uri}"
+                    ]
+                  },
+                  "status_code": 308
+                }
+              ],
+              "match": [
+                {
+                  "host": [
+                    "cafard.dmz.patapouf.club"
+                  ]
+                }
+              ],
+              "terminal": true
+            }
+          ]
+        },
+        "https": {
+          "automatic_https": {
+            "disable": true
+          },
+          "listen": [
+            "10.0.60.5:443"
+          ],
+          "routes": [
+            {
+              "handle": [
+                {
+                  "handler": "subroute",
+                  "routes": [
+                    {
+                      "handle": [
+                        {
+                          "handler": "reverse_proxy",
+                          "upstreams": [
+                            {
+                              "dial": "10.0.60.9:8791"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "match": [
+                {
+                  "host": [
+                    "cafard.dmz.patapouf.club"
+                  ]
+                }
+              ],
+              "terminal": true
+            }
+          ],
+          "tls_connection_policies": [
+            {}
+          ]
+        }
+      }
+    },
+    "tls": {
+      "certificates": {
+        "load_files": [
+          {
+            "certificate": "/certs/fullchain.pem",
+            "key": "/certs/privkey.pem"
+          }
+        ]
+      }
+    },
+    "zonedns": {
+      "allow": [
+        "10.0.40.2/32"
+      ],
+      "answer_ipv4": "10.0.60.5",
+      "listen": [
+        "udp/10.0.60.5:53",
+        "tcp/10.0.60.5:53"
+      ],
+      "zones": [
+        {
+          "mode": "authoritative",
+          "name": "dmz.patapouf.club"
+        }
+      ]
+    }
+  }
+}

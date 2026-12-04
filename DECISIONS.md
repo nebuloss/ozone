@@ -3,6 +3,24 @@
 Every deviation from PLAN.md, and every choice the plan leaves open, with
 the reason. Newest first.
 
+## 2026-11-27: agent rework
+
+- **`agent.yaml` per agent** replaces `sites.yaml`; `ozone check`,
+  `apply` and `status` replace `ozonectl`. The controller, its CA, push,
+  store and web UI are removed (in git history, v0.2.0).
+- **Sites and HTTP are bound to the agent's address**, DNS to
+  `dns.listen` (default: the address). adm-agent can then serve sites on
+  10.0.0.4 and DNS on 10.0.0.9.
+- **Only answers from the default upstreams are cached**; forwarders
+  (other agents, Zeetim) are always asked, so a change is visible
+  everywhere at once. Staging checks it: a name added on srv resolves
+  through adm right after a NXDOMAIN for it.
+- **Two bootstrap bugs found by the staging run:** a fresh agent listens on
+  Caddy's default admin endpoint, so `apply` falls back to it when the
+  configured one isn't up yet; and Caddy refuses Host headers other than
+  its defaults, so the rendered admin section lists `admin_listen` as an
+  allowed origin.
+
 ## 2026-11-27: adm-agent resolves for ADMIN and VPN, adm-dns retired
 
 - **DNS follows the firewall**: a zone resolves another zone's names only

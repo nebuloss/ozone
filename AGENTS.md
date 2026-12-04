@@ -18,7 +18,7 @@ there.
 ```sh
 scripts/remote.sh                                   # gofmt -l, build, vet, test -race
 scripts/remote.sh go test -race ./caddy/zonedns/... # any command in the remote tree
-scripts/remote.sh make build                       # dist/ozone and dist/ozonectl
+scripts/remote.sh make build                       # dist/ozone
 scripts/remote.sh make dist-all                    # release archives + checksums
 ```
 
@@ -50,24 +50,19 @@ scripts/remote.sh make dist-all                    # release archives + checksum
 
 | Path | What |
 |---|---|
-| `cmd/ozone` | agent binary: Caddy's `main` with our modules imported |
-| `cmd/ozonectl` | controller binary |
-| `caddy/zonedns` | Caddy app: DNS for the agent's own sites, suffix forwarders, ACL, cache |
+| `cmd/ozone` | the agent: Caddy with our modules, plus `check`, `apply`, `status` |
+| `caddy/zonedns` | Caddy app: DNS for the agent's sites, suffix forwarders, ACL, cache |
 | `caddy/certwatch` | Caddy app: reload on certificate file changes |
+| `caddy/agentapi` | `/ozone/*` checks on the local admin endpoint (used by `ozone status`) |
+| `internal/agentcfg` | `agent.yaml` types, strict parsing, validation |
+| `internal/render` | `agent.yaml` to Caddy JSON (golden files in `testdata/`, `go test ./internal/render -update` to rewrite) |
+| `internal/agentcmd` | the check, apply and status commands |
 | `internal/version` | build version string |
-| `internal/model` | `sites.yaml` types, strict parsing, validation |
-| `internal/render` | each agent's Caddy JSON (golden files in `testdata/`, `go test ./internal/render -update` to rewrite) |
-| `internal/pki` | controller CA, client certificate, per-agent intermediates |
-| `internal/push` | mTLS client for the agents' admin endpoints |
-| `internal/store` | sites.yaml edits, validated, committed to git in the state directory |
-| `internal/status` | the checks behind `ozonectl status` and the status page |
-| `internal/web` | UI: html/template, no JavaScript, embedded assets |
-| `caddy/agentapi` | `/ozone/*` admin endpoints the controller's checks call |
-| `deploy/` | `ozone.service` (agent unit), later `sites.example.yaml` |
-| `scripts/install.sh` | install a release (`--systemd` the agent, `--controller` the controller) |
-| `scripts/staging.sh` | full lifecycle in a private network namespace; run it before a release |
-| `scripts/remote.sh` | sync to dev-build and run the checks |
-| `.github/workflows/` | CI on push, release on a `v*` tag |
+| `deploy/agents/` | example `agent.yaml` for each of the five agents (also the golden tests' input) |
+| `deploy/ozone.service` | systemd unit: `run --resume`, then `apply` |
+| `scripts/install.sh` | install a release (`--systemd` for the unit and `/etc/ozone`) |
+| `scripts/staging.sh` | two agents in a private network namespace; run it before a release |
+| `.github/workflows/` | CI on push (verify, staging, reproducibility), release on a `v*` tag |
 
 ## Conventions
 

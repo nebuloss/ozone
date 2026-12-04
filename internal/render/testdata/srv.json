@@ -3,7 +3,10 @@
     "config": {
       "persist": true
     },
-    "listen": "localhost:2019"
+    "listen": "localhost:2019",
+    "origins": [
+      "localhost:2019"
+    ]
   },
   "apps": {
     "certwatch": {
@@ -18,7 +21,7 @@
             "disable": true
           },
           "listen": [
-            ":80"
+            "10.0.10.1:80"
           ],
           "routes": [
             {
@@ -70,7 +73,7 @@
             "disable": true
           },
           "listen": [
-            ":443"
+            "10.0.10.1:443"
           ],
           "routes": [
             {
@@ -129,8 +132,7 @@
       "allow": [
         "10.0.10.0/24",
         "10.0.50.1/32",
-        "10.0.0.4/32",
-        "10.0.10.10/32"
+        "10.0.40.2/32"
       ],
       "answer_ipv4": "10.0.10.1",
       "default_upstreams": [

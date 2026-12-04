@@ -1,4 +1,4 @@
-BINARIES := ozone ozonectl
+BINARIES := ozone
 DIST     := dist
 VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
@@ -14,7 +14,7 @@ GOFLAGS := -trimpath -buildvcs=false
 
 all: verify build
 
-## build: dist/ozone (the agent) and dist/ozonectl (the controller)
+## build: dist/ozone, the agent
 build:
 	@mkdir -p $(DIST)
 	@set -e; for b in $(BINARIES); do \

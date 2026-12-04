@@ -1,6 +1,6 @@
-// Command ozone is the agent binary: Caddy with ozone's modules
-// compiled in. The same binary runs in every zone; only its config, pushed
-// by ozonectl, differs.
+// Command ozone is the agent binary: Caddy with ozone's modules compiled
+// in, plus the check, apply and status commands for its agent.yaml. The
+// same binary runs in every zone; only agent.yaml differs.
 package main
 
 import (

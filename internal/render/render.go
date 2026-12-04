@@ -1,15 +1,13 @@
-// Package render turns sites.yaml into the Caddy JSON config of each agent:
+// Package render turns an agent's agent.yaml into its Caddy JSON config:
 // the http app (sites, websockets, short-name redirects), the tls app
 // (Certimate's files), zonedns and certwatch.
 //
-// The output is deterministic, so a config that didn't change renders to
-// the same bytes and the controller can tell which agents need a push.
+// The output is deterministic: the same file always renders to the same
+// bytes.
 package render
 
 import (
-	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"net"
 	"net/netip"
 	"net/url"
@@ -17,114 +15,44 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nebuloss/ozone/internal/model"
-	"github.com/nebuloss/ozone/internal/pki"
+	"github.com/nebuloss/ozone/internal/agentcfg"
 )
-
-// Options are what the controller adds to the rendering.
-type Options struct {
-	// ControllerCert is the controller's client certificate (DER). When
-	// set, the agent opens its remote admin endpoint (mTLS, this
-	// certificate only) with a server certificate from its own
-	// intermediate CA. Without it, only the local endpoint is rendered.
-	ControllerCert []byte
-}
-
-// pkiCA is the name of the agent's CA in Caddy's pki app.
-const pkiCA = "ozone"
 
 type obj = map[string]any
 
-// Agent renders the full Caddy config of the named agent.
-func Agent(c *model.Config, name string, opts Options) ([]byte, error) {
-	a, ok := c.Agents[name]
-	if !ok {
-		return nil, fmt.Errorf("unknown agent %q", name)
-	}
-	sites := sitesOf(c, name)
-
+// Agent renders the full Caddy config of the agent c describes.
+func Agent(c *agentcfg.Config) ([]byte, error) {
 	apps := obj{
 		"tls": obj{
 			"certificates": obj{
 				"load_files": []obj{{
-					"certificate": path.Join(a.Certs, "fullchain.pem"),
-					"key":         path.Join(a.Certs, "privkey.pem"),
+					"certificate": path.Join(c.Certs, "fullchain.pem"),
+					"key":         path.Join(c.Certs, "privkey.pem"),
 				}},
 			},
 		},
-		"certwatch": obj{"paths": []string{a.Certs}},
+		"certwatch": obj{"paths": []string{c.Certs}},
 	}
+	sites := append([]*agentcfg.Site(nil), c.Sites...)
+	sort.Slice(sites, func(i, j int) bool { return sites[i].Name < sites[j].Name })
 	if len(sites) > 0 {
-		apps["http"] = httpApp(c, a, sites)
+		apps["http"] = httpApp(c, sites)
 	}
-	if a.DNS != nil {
-		dns, err := dnsApp(c, name, a)
-		if err != nil {
-			return nil, err
-		}
-		apps["zonedns"] = dns
+	if c.DNS != nil {
+		apps["zonedns"] = dnsApp(c)
 	}
-
-	admin := obj{
-		"listen": "localhost:2019",
-		// certwatch and --resume reload from the autosave.
-		"config": obj{"persist": true},
+	cfg := obj{
+		// Local only. certwatch and `run --resume` reload from the
+		// autosaved config, so it must persist.
+		// Its own address is the one allowed Host, so a non-default
+		// admin_listen is reachable too.
+		"admin": obj{"listen": c.AdminListen, "origins": []string{c.AdminListen}, "config": obj{"persist": true}},
+		"apps":  apps,
 	}
-	if len(opts.ControllerCert) > 0 {
-		remoteAdmin(admin, apps, a, opts.ControllerCert)
-	}
-	return json.MarshalIndent(obj{"admin": admin, "apps": apps}, "", "  ")
+	return json.MarshalIndent(cfg, "", "  ")
 }
 
-// remoteAdmin opens the mTLS admin endpoint on the agent's address. Only
-// the controller's certificate is accepted, and only for loading a config
-// and reading the running one, plus the agent's read-only checks.
-func remoteAdmin(admin, apps obj, a *model.Agent, controller []byte) {
-	u, _ := url.Parse(a.AdminAPI) // validated by the model
-	admin["identity"] = obj{
-		"identifiers": []string{a.Address},
-		"issuers":     []obj{{"module": "internal", "ca": pkiCA}},
-	}
-	admin["remote"] = obj{
-		"listen": net.JoinHostPort(a.Address, u.Port()),
-		"access_control": []obj{{
-			"public_keys": []string{base64.StdEncoding.EncodeToString(controller)},
-			"permissions": []obj{
-				{"paths": []string{"/load"}, "methods": []string{"POST"}},
-				{"paths": []string{"/config/"}, "methods": []string{"GET"}},
-				// The agent's checks (DNS lookups, stats, served certificate,
-				// TCP reachability of upstreams), read-only.
-				{"paths": []string{"/ozone/"}, "methods": []string{"GET"}},
-			},
-		}},
-	}
-	apps["pki"] = obj{
-		"certificate_authorities": obj{
-			pkiCA: obj{
-				"name": "ozone agent",
-				// The root's key stays with the controller; the agent signs
-				// with its intermediate, limited to its own address.
-				"root":          obj{"certificate": path.Join(a.PKI, pki.AgentRootFile)},
-				"intermediate":  obj{"certificate": path.Join(a.PKI, pki.AgentIntermediateFile), "private_key": path.Join(a.PKI, pki.AgentIntermediateKeyFile)},
-				"install_trust": false,
-			},
-		},
-	}
-}
-
-// sitesOf returns the sites the agent serves, sorted by name.
-func sitesOf(c *model.Config, agent string) []*model.Site {
-	var out []*model.Site
-	for _, s := range c.Sites {
-		if z := c.Zones[s.Zone]; z != nil && z.Agent == agent {
-			out = append(out, s)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
-}
-
-func httpApp(c *model.Config, a *model.Agent, sites []*model.Site) obj {
+func httpApp(c *agentcfg.Config, sites []*agentcfg.Site) obj {
 	var routes, redirects []obj
 	names := make([]string, 0, len(sites))
 	for _, s := range sites {
@@ -142,29 +70,30 @@ func httpApp(c *model.Config, a *model.Agent, sites []*model.Site) obj {
 	// Plain HTTP: short names go to their site, every site name to HTTPS.
 	redirects = append(redirects, redirect(names, "https://{http.request.host}{http.request.uri}"))
 
+	// Bound to the agent's address: an agent with a second address (adm-agent
+	// takes over adm-dns's) serves the sites on the first one only.
 	https := obj{
-		"listen":          []string{":443"},
+		"listen":          []string{net.JoinHostPort(c.Address, "443")},
 		"routes":          routes,
 		"automatic_https": obj{"disable": true},
+		// The tls app holds one certificate; Caddy picks it by SNI.
+		"tls_connection_policies": []obj{{}},
 	}
-	if len(a.ProxyProtocol) > 0 {
-		allow := make([]string, len(a.ProxyProtocol))
-		for i, p := range a.ProxyProtocol {
-			allow[i] = model.Prefix(p)
+	if len(c.ProxyProtocol) > 0 {
+		allow := make([]string, len(c.ProxyProtocol))
+		for i, p := range c.ProxyProtocol {
+			allow[i] = agentcfg.Prefix(p)
 		}
 		https["listener_wrappers"] = []obj{
 			{"wrapper": "proxy_protocol", "timeout": "5s", "allow": allow, "fallback_policy": "REJECT"},
 			{"wrapper": "tls"},
 		}
 	}
-	// The tls app holds one certificate; Caddy picks it by SNI.
-	https["tls_connection_policies"] = []obj{{}}
-
 	return obj{
 		"servers": obj{
 			"https": https,
 			"http": obj{
-				"listen":          []string{":80"},
+				"listen":          []string{net.JoinHostPort(c.Address, "80")},
 				"routes":          redirects,
 				"automatic_https": obj{"disable": true},
 			},
@@ -186,7 +115,7 @@ func redirect(hosts []string, location string) obj {
 
 // siteRoutes proxies to the site's upstream, websocket upgrades first when
 // they go elsewhere.
-func siteRoutes(s *model.Site) []obj {
+func siteRoutes(s *agentcfg.Site) []obj {
 	var out []obj
 	if s.WebsocketUpstream != "" {
 		out = append(out, obj{
@@ -201,19 +130,11 @@ func siteRoutes(s *model.Site) []obj {
 }
 
 func proxy(upstream string, insecure bool) obj {
-	u, _ := url.Parse(upstream) // validated by the model
-	port := u.Port()
-	if port == "" {
-		port = "80"
-		if u.Scheme == "https" {
-			port = "443"
-		}
-	}
 	h := obj{
 		"handler":   "reverse_proxy",
-		"upstreams": []obj{{"dial": net.JoinHostPort(u.Hostname(), port)}},
+		"upstreams": []obj{{"dial": HostPort(upstream)}},
 	}
-	if u.Scheme == "https" {
+	if strings.HasPrefix(upstream, "https://") {
 		t := obj{}
 		if insecure {
 			t["insecure_skip_verify"] = true
@@ -223,88 +144,68 @@ func proxy(upstream string, insecure bool) obj {
 	return h
 }
 
-func dnsApp(c *model.Config, name string, a *model.Agent) (obj, error) {
-	ip := netip.MustParseAddr(a.Address)
-	addr := net.JoinHostPort(ip.String(), "53")
+// HostPort is the host:port an http(s) upstream URL dials. The URL must
+// have passed validation.
+func HostPort(upstream string) string {
+	u, _ := url.Parse(upstream)
+	port := u.Port()
+	if port == "" {
+		port = "80"
+		if u.Scheme == "https" {
+			port = "443"
+		}
+	}
+	return net.JoinHostPort(u.Hostname(), port)
+}
 
+func dnsApp(c *agentcfg.Config) obj {
+	d := c.DNS
+	var listen []string
+	for _, l := range d.Listen {
+		hp := net.JoinHostPort(l, "53")
+		listen = append(listen, "udp/"+hp, "tcp/"+hp)
+	}
 	var zones []obj
-	for _, zn := range sortedKeys(c.Zones) {
-		z := c.Zones[zn]
-		if z.Agent != name || z.DNS == model.DNSNone {
-			continue
-		}
-		for _, s := range z.Suffixes {
-			zones = append(zones, obj{"name": s, "mode": z.DNS})
+	for _, z := range c.Zones {
+		if z.DNS != agentcfg.DNSNone {
+			zones = append(zones, obj{"name": z.Suffix, "mode": z.DNS})
 		}
 	}
+	sort.Slice(zones, func(i, j int) bool { return zones[i]["name"].(string) < zones[j]["name"].(string) })
 
-	var forwarders []obj
-	for _, zn := range a.DNS.ForwardZones {
-		z := c.Zones[zn]
-		owner := c.Agents[z.Agent]
-		for _, s := range z.Suffixes {
-			forwarders = append(forwarders, obj{
-				"suffix":    s,
-				"upstreams": []obj{{"addr": net.JoinHostPort(owner.Address, "53")}},
-				// An authoritative zone holds only private names: if its agent
-				// is down, a public resolver must not be asked. An explicit
-				// zone shares its suffix with public names, which the
-				// defaults can still answer.
-				"no_fallback": z.DNS == model.DNSAuthoritative,
-			})
-		}
+	allow := make([]string, len(d.Allow))
+	for i, s := range d.Allow {
+		allow[i] = agentcfg.Prefix(s)
 	}
-	for _, f := range a.DNS.Forwarders {
-		forwarders = append(forwarders, obj{
-			"suffix":      model.Name(f.Suffix),
-			"upstreams":   upstreams(f.Upstreams),
-			"no_fallback": f.NoFallback,
-		})
-	}
-	seen := map[string]bool{}
-	for _, f := range forwarders {
-		s := f["suffix"].(string)
-		if seen[s] {
-			return nil, fmt.Errorf("agent %s: suffix %s forwarded twice", name, s)
-		}
-		seen[s] = true
-	}
-	sort.SliceStable(forwarders, func(i, j int) bool {
-		return forwarders[i]["suffix"].(string) < forwarders[j]["suffix"].(string)
-	})
-
-	allow := make([]string, len(a.DNS.Allow))
-	for i, s := range a.DNS.Allow {
-		allow[i] = model.Prefix(s)
-	}
-
-	app := obj{
-		"listen": []string{"udp/" + addr, "tcp/" + addr},
-		"allow":  allow,
-		"zones":  zones,
-	}
-	if ip.Is4() {
+	app := obj{"listen": listen, "allow": allow, "zones": zones}
+	if ip := netip.MustParseAddr(c.Address); ip.Is4() {
 		app["answer_ipv4"] = ip.String()
 	} else {
 		app["answer_ipv6"] = ip.String()
 	}
-	if len(forwarders) > 0 {
-		app["forwarders"] = forwarders
+
+	if len(d.Forwarders) > 0 {
+		fwd := make([]obj, len(d.Forwarders))
+		for i, f := range d.Forwarders {
+			fwd[i] = obj{"suffix": f.Suffix, "upstreams": upstreams(f.Upstreams), "no_fallback": f.NoFallback}
+		}
+		sort.SliceStable(fwd, func(i, j int) bool { return fwd[i]["suffix"].(string) < fwd[j]["suffix"].(string) })
+		app["forwarders"] = fwd
 	}
-	if len(a.DNS.Upstreams) > 0 {
-		app["default_upstreams"] = upstreams(a.DNS.Upstreams)
+	if len(d.Upstreams) > 0 {
+		app["default_upstreams"] = upstreams(d.Upstreams)
 	}
-	if len(a.DNS.Records) > 0 {
-		var recs []obj
-		for _, r := range a.DNS.Records {
-			recs = append(recs, obj{"name": model.Name(r.Name), "type": strings.ToUpper(r.Type), "value": r.Value})
+	if len(d.Records) > 0 {
+		recs := make([]obj, len(d.Records))
+		for i, r := range d.Records {
+			recs[i] = obj{"name": r.Name, "type": r.Type, "value": r.Value}
 		}
 		app["records"] = recs
 	}
-	return app, nil
+	return app
 }
 
-func upstreams(in []model.Upstream) []obj {
+func upstreams(in []agentcfg.Upstream) []obj {
 	out := make([]obj, len(in))
 	for i, u := range in {
 		o := obj{"addr": u.Addr}
@@ -317,13 +218,4 @@ func upstreams(in []model.Upstream) []obj {
 		out[i] = o
 	}
 	return out
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }

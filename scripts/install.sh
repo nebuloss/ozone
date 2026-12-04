@@ -5,9 +5,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/nebuloss/ozone/main/scripts/install.sh | sh -s -- --systemd
 #
 # Downloads the release archive for this machine, checks its SHA-256 against
-# the published checksum file, and installs ozone (the agent) and ozonectl
-# (the controller) into PREFIX/bin. Nothing else is written unless --systemd
-# is given.
+# the published checksum file, and installs ozone (the agent) into
+# PREFIX/bin. Nothing else is written unless --systemd is given.
 #
 # Environment:
 #   OZONE_VERSION   tag to install, e.g. v0.1.0     (default: latest release)
@@ -15,10 +14,8 @@
 #   OZONE_BASE_URL  where to fetch archives from    (default: GitHub releases)
 #
 # Flags:
-#   --systemd         also create the ozone user and the agent's unit, and
-#                     (re)start it
-#   --controller      with --systemd: set up ozonectl.service (the
-#                     controller) instead of the agent
+#   --systemd         also create the ozone user, /etc/ozone and the
+#                     agent's unit, and (re)start it
 #   --uninstall       remove what this script installed (keeps /var/lib/ozone)
 #   --version <tag>   same as OZONE_VERSION
 #   --prefix <path>   same as PREFIX
@@ -26,11 +23,10 @@
 set -eu
 
 REPO="nebuloss/ozone"
-BINARIES="ozone ozonectl"
+BINARIES="ozone"
 PREFIX="${PREFIX:-/usr/local}"
 VERSION="${OZONE_VERSION:-}"
 WITH_SYSTEMD=0
-CONTROLLER=0
 UNINSTALL=0
 
 TMP=""
@@ -44,7 +40,6 @@ need() { command -v "$1" >/dev/null 2>&1 || die "$1 is required but not installe
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--systemd) WITH_SYSTEMD=1 ;;
-	--controller) CONTROLLER=1 ;;
 	--uninstall) UNINSTALL=1 ;;
 	--version)
 		shift
@@ -57,7 +52,7 @@ while [ $# -gt 0 ]; do
 		PREFIX="$1"
 		;;
 	-h | --help)
-		sed -n '3,26p' "$0" | sed 's/^# \{0,1\}//'
+		sed -n '3,23p' "$0" | sed 's/^# \{0,1\}//'
 		exit 0
 		;;
 	*) die "unknown option: $1 (try --help)" ;;
@@ -71,13 +66,8 @@ writable() {
 	[ -w "$target" ]
 }
 
-if [ "$CONTROLLER" -eq 1 ]; then
-	SERVICE="ozonectl"
-	STATE="/var/lib/ozonectl"
-else
-	SERVICE="ozone"
-	STATE="/var/lib/ozone"
-fi
+SERVICE="ozone"
+STATE="/var/lib/ozone"
 UNIT="/etc/systemd/system/$SERVICE.service"
 SERVICE_USER="$SERVICE"
 
@@ -136,7 +126,7 @@ $SUDO mkdir -p "$PREFIX/bin"
 for b in $BINARIES; do
 	$SUDO install -m 0755 "$TMP/$name/$b" "$PREFIX/bin/$b"
 done
-say "installed $("$PREFIX/bin/ozonectl" version) into $PREFIX/bin"
+say "installed ozone $VERSION into $PREFIX/bin"
 
 if [ "$WITH_SYSTEMD" -eq 1 ]; then
 	need systemctl
@@ -148,12 +138,11 @@ if [ "$WITH_SYSTEMD" -eq 1 ]; then
 		$SUDO tee "$UNIT" >/dev/null
 	$SUDO systemctl daemon-reload
 	$SUDO systemctl enable "$SERVICE.service" >/dev/null
-	if [ "$CONTROLLER" -eq 1 ] && ! $SUDO test -f "$STATE/password"; then
-		$SUDO install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0700 "$STATE"
-		say "ozonectl.service enabled, not started. As $SERVICE_USER, in $STATE: put sites.yaml,"
-		say "then run: ozonectl ca init; ozonectl passwd; then systemctl start ozonectl"
-	else
-		$SUDO systemctl restart "$SERVICE.service"
-		say "$SERVICE.service enabled and (re)started"
+	$SUDO install -d -m 0755 /etc/ozone
+	$SUDO systemctl restart "$SERVICE.service"
+	say "$SERVICE.service enabled and (re)started"
+	if ! $SUDO test -f /etc/ozone/agent.yaml; then
+		say "next: write /etc/ozone/agent.yaml (examples: https://github.com/$REPO/tree/main/deploy/agents),"
+		say "then: ozone check && ozone apply"
 	fi
 fi

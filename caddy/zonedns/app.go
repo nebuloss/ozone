@@ -93,7 +93,8 @@ type App struct {
 	// UpstreamTimeout is the time allowed to each upstream. Default 2s.
 	UpstreamTimeout caddy.Duration `json:"upstream_timeout,omitempty"`
 
-	// CacheSize is the number of forwarded answers kept. Default 4096;
+	// CacheSize is the number of answers from the default upstreams kept
+	// (forwarders are never cached). Default 4096;
 	// a negative value disables the cache.
 	CacheSize int `json:"cache_size,omitempty"`
 

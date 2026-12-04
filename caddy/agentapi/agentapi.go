@@ -5,7 +5,8 @@
 //	GET /ozone/stats                     zonedns counters
 //	GET /ozone/lookup?name=N&type=A      resolve N through the agent's DNS
 //	GET /ozone/dial?addr=HOST:PORT       can the agent open TCP to an upstream
-//	GET /ozone/certificate?sni=NAME      the certificate the agent serves for NAME
+//	GET /ozone/certificate?sni=NAME&addr=IP:443
+//	                                     the certificate the agent serves for NAME
 package agentapi
 
 import (
@@ -147,19 +148,26 @@ type CertificateResult struct {
 	Error  string `json:"error,omitempty"`
 }
 
-// certificate connects to the agent's own :443 with the given SNI and
-// reports what it serves, without trusting it: this is the certificate a
-// client would see.
+// certificate connects to the agent's HTTPS listener (addr, default
+// 127.0.0.1:443) with the given SNI and reports what it serves, without
+// trusting it: this is the certificate a client would see.
 func certificate(r *http.Request) (any, error) {
 	sni := r.URL.Query().Get("sni")
 	if sni == "" {
 		return nil, badRequest("sni is required")
 	}
+	addr := r.URL.Query().Get("addr")
+	if addr == "" {
+		addr = "127.0.0.1:443"
+	}
+	if _, _, err := net.SplitHostPort(addr); err != nil {
+		return nil, badRequest("addr must be host:port")
+	}
 	d := &tls.Dialer{
 		NetDialer: &net.Dialer{Timeout: timeout},
 		Config:    &tls.Config{ServerName: sni, InsecureSkipVerify: true}, //nolint:gosec // reading, not trusting
 	}
-	conn, err := d.DialContext(r.Context(), "tcp", "127.0.0.1:443")
+	conn, err := d.DialContext(r.Context(), "tcp", addr)
 	if err != nil {
 		return CertificateResult{Error: err.Error()}, nil
 	}

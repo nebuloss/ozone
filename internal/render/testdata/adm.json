@@ -3,7 +3,10 @@
     "config": {
       "persist": true
     },
-    "listen": "localhost:2019"
+    "listen": "localhost:2019",
+    "origins": [
+      "localhost:2019"
+    ]
   },
   "apps": {
     "certwatch": {
@@ -18,7 +21,7 @@
             "disable": true
           },
           "listen": [
-            ":80"
+            "10.0.0.4:80"
           ],
           "routes": [
             {
@@ -36,7 +39,8 @@
               "match": [
                 {
                   "host": [
-                    "cafard.dmz.patapouf.club"
+                    "pve.admin.patapouf.club",
+                    "unifi.admin.patapouf.club"
                   ]
                 }
               ],
@@ -49,7 +53,7 @@
             "disable": true
           },
           "listen": [
-            ":443"
+            "10.0.0.4:443"
           ],
           "routes": [
             {
@@ -61,9 +65,15 @@
                       "handle": [
                         {
                           "handler": "reverse_proxy",
+                          "transport": {
+                            "protocol": "http",
+                            "tls": {
+                              "insecure_skip_verify": true
+                            }
+                          },
                           "upstreams": [
                             {
-                              "dial": "10.0.60.9:8791"
+                              "dial": "10.0.0.2:8006"
                             }
                           ]
                         }
@@ -75,7 +85,42 @@
               "match": [
                 {
                   "host": [
-                    "cafard.dmz.patapouf.club"
+                    "pve.admin.patapouf.club"
+                  ]
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "handle": [
+                {
+                  "handler": "subroute",
+                  "routes": [
+                    {
+                      "handle": [
+                        {
+                          "handler": "reverse_proxy",
+                          "transport": {
+                            "protocol": "http",
+                            "tls": {
+                              "insecure_skip_verify": true
+                            }
+                          },
+                          "upstreams": [
+                            {
+                              "dial": "10.0.0.3:11443"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "match": [
+                {
+                  "host": [
+                    "unifi.admin.patapouf.club"
                   ]
                 }
               ],
@@ -122,7 +167,25 @@
           "suffix": "dev.patapouf.club",
           "upstreams": [
             {
-              "addr": "10.0.50.1:53"
+              "addr": "10.0.50.1"
+            }
+          ]
+        },
+        {
+          "no_fallback": true,
+          "suffix": "dmz.patapouf.club",
+          "upstreams": [
+            {
+              "addr": "10.0.60.5"
+            }
+          ]
+        },
+        {
+          "no_fallback": true,
+          "suffix": "insia.net",
+          "upstreams": [
+            {
+              "addr": "192.168.200.19"
             }
           ]
         },
@@ -131,23 +194,35 @@
           "suffix": "patapouf.club",
           "upstreams": [
             {
-              "addr": "10.0.10.1:53"
+              "addr": "10.0.10.1"
+            }
+          ]
+        },
+        {
+          "no_fallback": true,
+          "suffix": "zeetim.com",
+          "upstreams": [
+            {
+              "addr": "192.168.200.19"
             }
           ]
         }
       ],
       "listen": [
-        "udp/10.0.0.4:53",
-        "tcp/10.0.0.4:53"
+        "udp/10.0.0.9:53",
+        "tcp/10.0.0.9:53"
+      ],
+      "records": [
+        {
+          "name": "hermes.insia.net",
+          "type": "A",
+          "value": "51.159.88.242"
+        }
       ],
       "zones": [
         {
           "mode": "authoritative",
           "name": "admin.patapouf.club"
-        },
-        {
-          "mode": "authoritative",
-          "name": "dmz.patapouf.club"
         }
       ]
     }

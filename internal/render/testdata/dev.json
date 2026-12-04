@@ -3,7 +3,10 @@
     "config": {
       "persist": true
     },
-    "listen": "localhost:2019"
+    "listen": "localhost:2019",
+    "origins": [
+      "localhost:2019"
+    ]
   },
   "apps": {
     "certwatch": {
@@ -18,7 +21,7 @@
             "disable": true
           },
           "listen": [
-            ":80"
+            "10.0.50.1:80"
           ],
           "routes": [
             {
@@ -49,7 +52,7 @@
             "disable": true
           },
           "listen": [
-            ":443"
+            "10.0.50.1:443"
           ],
           "routes": [
             {
@@ -101,7 +104,7 @@
     "zonedns": {
       "allow": [
         "10.0.50.0/24",
-        "10.0.0.4/32"
+        "10.0.40.2/32"
       ],
       "answer_ipv4": "10.0.50.1",
       "default_upstreams": [
@@ -109,6 +112,11 @@
           "addr": "1.1.1.1:853",
           "proto": "tls",
           "server_name": "cloudflare-dns.com"
+        },
+        {
+          "addr": "9.9.9.9:853",
+          "proto": "tls",
+          "server_name": "dns.quad9.net"
         }
       ],
       "forwarders": [
@@ -126,7 +134,7 @@
           "suffix": "patapouf.club",
           "upstreams": [
             {
-              "addr": "10.0.10.1:53"
+              "addr": "10.0.10.1"
             }
           ]
         },
@@ -143,6 +151,13 @@
       "listen": [
         "udp/10.0.50.1:53",
         "tcp/10.0.50.1:53"
+      ],
+      "records": [
+        {
+          "name": "hermes.insia.net",
+          "type": "A",
+          "value": "51.159.88.242"
+        }
       ],
       "zones": [
         {

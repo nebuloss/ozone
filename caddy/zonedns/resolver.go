@@ -170,24 +170,32 @@ func (r *resolver) answerMissing(req *dns.Msg, name string, qtype uint16, z *zon
 }
 
 // forward sends a name the agent doesn't own to its forwarder, then to the
-// default upstreams when the forwarder allows it.
+// default upstreams when the forwarder allows it. Only names no forwarder
+// claims are cached: forwarders point at other agents and private
+// servers, whose answers must be fresh so a change shows at once
+// everywhere; the cache is for internet names.
 func (r *resolver) forward(ctx context.Context, req *dns.Msg, name string) (*dns.Msg, string) {
 	var chains [][]upstream
-	if f := r.forwarders.find(name); f != nil {
+	f := r.forwarders.find(name)
+	switch {
+	case f != nil:
 		chains = append(chains, f.upstreams)
 		if f.fallback && len(r.defaults) > 0 {
 			chains = append(chains, r.defaults)
 		}
-	} else if len(r.defaults) > 0 {
+	case len(r.defaults) > 0:
 		chains = append(chains, r.defaults)
 	}
 	if len(chains) == 0 {
 		return reply(req, dns.RcodeRefused), resultRefused
 	}
 
+	cacheable := f == nil
 	key := cacheKey(req.Question[0], req.Security)
-	if cached := r.cache.get(key); cached != nil {
-		return r.fromUpstream(req, cached), resultCache
+	if cacheable {
+		if cached := r.cache.get(key); cached != nil {
+			return r.fromUpstream(req, cached), resultCache
+		}
 	}
 
 	for _, ups := range chains {
@@ -197,7 +205,9 @@ func (r *resolver) forward(ctx context.Context, req *dns.Msg, name string) (*dns
 			r.logger.Debug("forwarding failed", zap.String("name", name), zap.Error(err))
 			continue
 		}
-		r.cache.put(key, resp)
+		if cacheable {
+			r.cache.put(key, resp)
+		}
 		return r.fromUpstream(req, resp), resultForwarded
 	}
 	return reply(req, dns.RcodeServerFailure), resultUpstream

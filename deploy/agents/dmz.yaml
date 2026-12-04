@@ -1,0 +1,10 @@
+# dmz-agent (DMZ): the public sites, behind dmz-haproxy. No DNS: public
+# names live in Cloudflare.
+name: dmz
+address: 10.0.60.2
+proxy_protocol: [10.0.60.1]                # dmz-haproxy sends PROXY v2 on :443
+zones:
+  - {suffix: patapouf.club, dns: none}
+sites:
+  - {name: cafard.patapouf.club, upstream: "http://10.0.60.9:8790"}
+  - {name: cdn.patapouf.club, upstream: "http://10.0.60.4:3001", websocket_upstream: "http://10.0.60.4:8081"}

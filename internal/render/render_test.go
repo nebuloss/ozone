@@ -20,38 +20,49 @@ import (
 	"github.com/caddyserver/caddy/v2"
 	_ "github.com/caddyserver/caddy/v2/modules/standard"
 
+	_ "github.com/nebuloss/ozone/caddy/agentapi"
 	_ "github.com/nebuloss/ozone/caddy/certwatch"
 	_ "github.com/nebuloss/ozone/caddy/zonedns"
-	"github.com/nebuloss/ozone/internal/model"
+	"github.com/nebuloss/ozone/internal/agentcfg"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files in testdata/")
 
-func loadExample(t *testing.T) *model.Config {
+var examples = []string{"adm", "dmz-adm", "dmz", "dev", "srv"}
+
+func load(t *testing.T, name string) *agentcfg.Config {
 	t.Helper()
-	f, err := os.Open("../../deploy/sites.example.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	c, err := model.Parse(f)
+	c, err := agentcfg.Load(filepath.Join("../../deploy/agents", name+".yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return c
 }
 
+func renderJSON(t *testing.T, c *agentcfg.Config) (string, map[string]any) {
+	t.Helper()
+	raw, err := Agent(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	return string(raw), m
+}
+
 func TestGolden(t *testing.T) {
-	c := loadExample(t)
-	for name := range c.Agents {
+	for _, name := range examples {
 		t.Run(name, func(t *testing.T) {
-			got, err := Agent(c, name, Options{})
+			got, err := Agent(load(t, name))
 			if err != nil {
 				t.Fatal(err)
 			}
+			got = append(got, '\n')
 			golden := filepath.Join("testdata", name+".json")
 			if *update {
-				if err := os.WriteFile(golden, append(got, '\n'), 0o644); err != nil {
+				if err := os.WriteFile(golden, got, 0o644); err != nil {
 					t.Fatal(err)
 				}
 				return
@@ -60,7 +71,7 @@ func TestGolden(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%v (run go test ./internal/render -update)", err)
 			}
-			if !bytes.Equal(append(got, '\n'), want) {
+			if !bytes.Equal(got, want) {
 				t.Errorf("%s differs from the rendered config; review, then rerun with -update\n%s", golden, got)
 			}
 		})
@@ -68,10 +79,10 @@ func TestGolden(t *testing.T) {
 }
 
 func TestDeterministic(t *testing.T) {
-	c := loadExample(t)
-	first, _ := Agent(c, "adm", Options{})
+	c := load(t, "adm")
+	first, _ := Agent(c)
 	for range 20 {
-		again, _ := Agent(c, "adm", Options{})
+		again, _ := Agent(c)
 		if !bytes.Equal(first, again) {
 			t.Fatal("rendering is not deterministic")
 		}
@@ -81,15 +92,13 @@ func TestDeterministic(t *testing.T) {
 // TestCaddyAcceptsConfigs provisions every rendered config with Caddy's
 // own validation, against a real certificate pair.
 func TestCaddyAcceptsConfigs(t *testing.T) {
-	c := loadExample(t)
 	certs := t.TempDir()
 	writeCertPair(t, certs)
-	for _, a := range c.Agents {
-		a.Certs = certs
-	}
-	for name := range c.Agents {
+	for _, name := range examples {
 		t.Run(name, func(t *testing.T) {
-			raw, err := Agent(c, name, Options{})
+			c := load(t, name)
+			c.Certs = certs
+			raw, err := Agent(c)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -107,93 +116,78 @@ func TestCaddyAcceptsConfigs(t *testing.T) {
 }
 
 func TestContent(t *testing.T) {
-	c := loadExample(t)
-	get := func(agent string) map[string]any {
-		raw, err := Agent(c, agent, Options{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var m map[string]any
-		if err := json.Unmarshal(raw, &m); err != nil {
-			t.Fatal(err)
-		}
-		return m
+	has := func(name, needle string) bool {
+		raw, _ := renderJSON(t, load(t, name))
+		return strings.Contains(raw, needle)
 	}
-	has := func(agent, needle string) bool {
-		raw, _ := Agent(c, agent, Options{})
-		return strings.Contains(string(raw), needle)
+	// Sites are served on the agent's own address only.
+	if !has("adm", `"10.0.0.4:443"`) || has("adm", `":443"`+"\n") {
+		t.Error("adm https not bound to its address")
 	}
-
-	// Each agent serves its zones' sites only.
-	if !has("srv", `"vault.patapouf.club"`) || has("srv", "cafard") || has("dmz", "vault") {
-		t.Error("sites rendered on the wrong agent")
+	// adm answers DNS on adm-dns's address, with its names pointing at 10.0.0.4.
+	_, adm := renderJSON(t, load(t, "adm"))
+	dns := adm["apps"].(map[string]any)["zonedns"].(map[string]any)
+	if l := dns["listen"].([]any); len(l) != 2 || l[0] != "udp/10.0.0.9:53" || l[1] != "tcp/10.0.0.9:53" {
+		t.Errorf("adm dns listen: %v", l)
 	}
-	if !has("adm", `"cafard.dmz.patapouf.club"`) || has("adm", `"cafard.patapouf.club"`) {
-		t.Error("the admin side of cafard is not on adm only")
+	if dns["answer_ipv4"] != "10.0.0.4" {
+		t.Errorf("adm answers %v", dns["answer_ipv4"])
 	}
-	// The dmz agent has no DNS, and takes PROXY headers from haproxy only.
-	dmz := get("dmz")
+	nf := map[string]bool{}
+	for _, f := range dns["forwarders"].([]any) {
+		f := f.(map[string]any)
+		nf[f["suffix"].(string)] = f["no_fallback"].(bool)
+	}
+	if !nf["dev.patapouf.club"] || !nf["dmz.patapouf.club"] || nf["patapouf.club"] || !nf["zeetim.com"] {
+		t.Errorf("adm forwarders: %v", nf)
+	}
+	if !has("adm", `"hermes.insia.net"`) {
+		t.Error("static record missing")
+	}
+	// dmz-agent: no DNS, PROXY headers from haproxy only.
+	_, dmz := renderJSON(t, load(t, "dmz"))
 	if _, ok := dmz["apps"].(map[string]any)["zonedns"]; ok {
 		t.Error("dmz agent renders zonedns")
 	}
 	if !has("dmz", `"10.0.60.1/32"`) || !has("dmz", `"REJECT"`) {
 		t.Error("dmz proxy_protocol missing")
 	}
-	// Short names and websockets.
-	if !has("srv", `"https://vault.patapouf.club{http.request.uri}"`) {
-		t.Error("short-name redirect missing")
-	}
 	if !has("dmz", `"10.0.60.4:8081"`) || !has("dmz", `"*Upgrade*"`) {
 		t.Error("websocket route missing")
 	}
-	if !has("srv", `"insecure_skip_verify": true`) || !has("srv", `"10.0.10.7:8000"`) {
-		t.Error("vault upstream transport wrong")
+	// srv: explicit zone, short name, self-signed upstream.
+	if !has("srv", `"mode": "explicit"`) || !has("srv", `"https://vault.patapouf.club{http.request.uri}"`) ||
+		!has("srv", `"insecure_skip_verify": true`) || !has("srv", `"10.0.10.7:8000"`) {
+		t.Error("srv content wrong")
 	}
-	// adm forwards dev (authoritative: no fallback) and home (explicit:
-	// fallback allowed) to their agents.
-	dns := get("adm")["apps"].(map[string]any)["zonedns"].(map[string]any)
-	fwd := map[string]bool{}
-	for _, f := range dns["forwarders"].([]any) {
-		f := f.(map[string]any)
-		ups := f["upstreams"].([]any)
-		fwd[f["suffix"].(string)+" "+ups[0].(map[string]any)["addr"].(string)] = f["no_fallback"].(bool)
+	// dmz-adm answers only adm-agent's VPN peer and asks nobody.
+	_, da := renderJSON(t, load(t, "dmz-adm"))
+	dd := da["apps"].(map[string]any)["zonedns"].(map[string]any)
+	if a := dd["allow"].([]any); len(a) != 1 || a[0] != "10.0.40.2/32" {
+		t.Errorf("dmz-adm allow: %v", a)
 	}
-	if nf, ok := fwd["dev.patapouf.club 10.0.50.1:53"]; !ok || !nf {
-		t.Errorf("adm forwarders: %v", fwd)
+	if _, ok := dd["forwarders"]; ok {
+		t.Error("dmz-adm forwards")
 	}
-	if nf, ok := fwd["patapouf.club 10.0.10.1:53"]; !ok || nf {
-		t.Errorf("adm forwarders: %v", fwd)
+	if _, ok := dd["default_upstreams"]; ok {
+		t.Error("dmz-adm has upstreams")
 	}
-	if !has("dev", `"zeetim.com"`) || has("srv", "zeetim") {
-		t.Error("Zeetim forwarder on the wrong agent")
-	}
-	if !has("srv", `"mode": "explicit"`) || !has("adm", `"name": "dmz.patapouf.club"`) {
-		t.Error("zones wrong")
+	// The admin endpoint stays local.
+	if !has("srv", `"listen": "localhost:2019"`) || has("srv", "remote") {
+		t.Error("admin endpoint not local only")
 	}
 }
 
-func TestRemoteAdmin(t *testing.T) {
-	c := loadExample(t)
-	raw, err := Agent(c, "srv", Options{ControllerCert: []byte("controller")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		`"listen": "10.0.10.1:2021"`,
-		`"identifiers": [`,
-		`"Y29udHJvbGxlcg=="`, // base64 of the certificate
-		`"/etc/ozone/pki/intermediate.key"`,
-		`"module": "internal"`,
+func TestHostPort(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://10.0.0.1":       "10.0.0.1:80",
+		"https://10.0.0.1":      "10.0.0.1:443",
+		"http://10.0.0.1:3000/": "10.0.0.1:3000",
+		"https://[2001:db8::1]": "[2001:db8::1]:443",
 	} {
-		if !strings.Contains(string(raw), want) {
-			t.Errorf("remote admin: missing %s", want)
+		if got := HostPort(in); got != want {
+			t.Errorf("HostPort(%s) = %s, want %s", in, got, want)
 		}
-	}
-	if strings.Contains(string(raw), "root.key") {
-		t.Error("agent config refers to the root key")
-	}
-	if _, err := Agent(c, "ghost", Options{}); err == nil {
-		t.Error("unknown agent rendered")
 	}
 }
 

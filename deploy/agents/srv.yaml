@@ -1,0 +1,13 @@
+# srv-agent (SERVER): the home services. It owns only the home names under
+# patapouf.club; every other name there (public sites) goes to Cloudflare.
+name: srv
+address: 10.0.10.1
+zones:
+  - {suffix: patapouf.club, dns: explicit}
+dns:
+  allow: [10.0.10.0/24, 10.0.50.1, 10.0.40.2]   # SERVER (AdGuard included), dev-agent, adm-agent's VPN peer
+  upstreams:
+    - {proto: tls, addr: "1.1.1.1:853", server_name: cloudflare-dns.com}
+    - {proto: tls, addr: "9.9.9.9:853", server_name: dns.quad9.net}
+sites:
+  - {name: vault.patapouf.club, upstream: "https://10.0.10.7:8000", tls_insecure_upstream: true, short_name: true}

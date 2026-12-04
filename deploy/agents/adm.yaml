@@ -1,0 +1,25 @@
+# adm-agent (ADMIN): the infrastructure UIs, and the resolver of ADMIN and
+# VPN clients. Its queries to the lower agents leave through its peer on the
+# Management VPN (10.0.40.2), limited to port 53 on them by a UniFi rule.
+name: adm
+address: 10.0.0.4
+zones:
+  - {suffix: admin.patapouf.club, dns: authoritative}
+dns:
+  listen: [10.0.0.9]                       # adm-dns's address, taken over
+  allow: [10.0.0.0/24, 10.0.40.0/24]       # ADMIN, VPN
+  forwarders:
+    - {suffix: dmz.patapouf.club, upstreams: [{addr: 10.0.60.5}], no_fallback: true}
+    - {suffix: dev.patapouf.club, upstreams: [{addr: 10.0.50.1}], no_fallback: true}
+    - {suffix: patapouf.club, upstreams: [{addr: 10.0.10.1}]}
+    - {suffix: zeetim.com, upstreams: [{addr: 192.168.200.19}], no_fallback: true}
+    - {suffix: insia.net, upstreams: [{addr: 192.168.200.19}], no_fallback: true}
+  upstreams:
+    - {proto: tls, addr: "1.1.1.1:853", server_name: cloudflare-dns.com}
+    - {proto: tls, addr: "9.9.9.9:853", server_name: dns.quad9.net}
+  records:
+    # Zeetim's office LAN isn't reachable through the tunnel: use the public address.
+    - {name: hermes.insia.net, type: A, value: 51.159.88.242}
+sites:
+  - {name: pve.admin.patapouf.club, upstream: "https://10.0.0.2:8006", tls_insecure_upstream: true}
+  - {name: unifi.admin.patapouf.club, upstream: "https://10.0.0.3:11443", tls_insecure_upstream: true}
