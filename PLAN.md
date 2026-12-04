@@ -16,6 +16,8 @@ What this removes:
 - the home-name list in AdGuard and in adm-dns;
 - the `*.dev`, `*.admin` and `*.dmz` rules in AdGuard;
 - the AdGuard DEV profile (Zeetim names move to dev-agent);
+- adm-dns (Unbound, CT 104): adm-agent becomes the resolver of ADMIN and
+  VPN clients, and takes over its address 10.0.0.9;
 - the rule "ADMIN adm-npm to DMZ: allow admin UIs" (ADMIN stops reaching
   into DMZ apps);
 - NPM's hand-written nginx files and its token-handling quirks.
@@ -26,9 +28,6 @@ What stays as it is:
   token. The agents read the certificate files, read-only.
 - **dmz-haproxy** stays the internet entry point.
 - **Cloudflare** holds the public zone.
-- **adm-dns** (Unbound, CT 104, 10.0.0.9) stays, with a new role: the
-  resolver of ADMIN and of VPN clients, forwarding each suffix to its
-  agent.
 - **AdGuard** stays as USER's filtering resolver.
 - The zone boundaries and the UniFi and Proxmox firewalls stay.
 
@@ -39,23 +38,26 @@ central controller, nothing pushed from outside.
 
 | Agent | Zone | Address | Serves (HTTP) | DNS |
 |---|---|---|---|---|
-| adm-agent | ADMIN | 10.0.0.4 (takes over adm-npm) | `*.admin.patapouf.club`: pve, unifi, warpgate, BMCs, certs | authoritative for `admin.patapouf.club` |
+| adm-agent | ADMIN | 10.0.0.4 (takes over adm-npm), 10.0.0.9 (takes over adm-dns); VPN peer 10.0.40.2 | `*.admin.patapouf.club`: pve, unifi, warpgate, BMCs, certs | authoritative for `admin.patapouf.club`; the resolver of ADMIN and VPN clients |
 | dmz-adm-agent | DMZ | 10.0.60.5 (new, to confirm free) | `*.dmz.patapouf.club`: the DMZ apps' admin UIs | authoritative for `dmz.patapouf.club` |
 | dmz-agent | DMZ | 10.0.60.2 (takes over dmz-npm) | public sites, behind haproxy (PROXY v2) | none |
 | dev-agent | DEV | 10.0.50.1 (takes over dev-npm) | `*.dev.patapouf.club` | authoritative for `dev.patapouf.club`; forwards Zeetim zones |
 | srv-agent | SERVER | 10.0.10.1 (takes over srv-npm) | home names (`vault.patapouf.club`, ...), short names | explicit for `patapouf.club` |
 
 ```
-             VPN clients ─┐        ADMIN clients
-                          v              v
-                    adm-dns 10.0.0.9 (Unbound, ADMIN)
-                          │  peer on the Management VPN (10.0.40.2),
-                          │  limited to port 53 on the agents
-        ┌──────────┬──────┴──────┬───────────────┐
-        v          v             v               v
-   adm-agent  dmz-adm-agent   dev-agent       srv-agent       (+ Cloudflare
-   admin.     dmz.            dev.            patapouf.club     for the rest)
+      VPN clients ─┐        ADMIN clients
+                   v              v
+             adm-agent 10.0.0.9 (ADMIN): answers admin. itself
+                   │  peer on the Management VPN (10.0.40.2),
+                   │  limited to port 53 on the agents
+        ┌──────────┼──────────────┐
+        v          v              v
+  dmz-adm-agent  dev-agent     srv-agent        (+ Cloudflare for the rest,
+  dmz.           dev.          patapouf.club       Zeetim DNS for its zones)
 ```
+
+dmz-adm-agent, dev-agent and srv-agent never open a connection to another
+zone for DNS; they only answer. Only adm-agent holds a VPN identity.
 
 ### DNS: who answers what
 
@@ -64,7 +66,7 @@ suffix wins.
 
 | Clients | DNS handed out | Answers itself | Forwards |
 |---|---|---|---|
-| ADMIN, VPN | adm-dns 10.0.0.9 | nothing | `admin.` to adm-agent; `dmz.` to dmz-adm-agent; `dev.` to dev-agent; `patapouf.club` to srv-agent; `zeetim.com`, `insia.net` to Zeetim DNS; rest to Cloudflare over TLS |
+| ADMIN, VPN | adm-agent 10.0.0.9 | `*.admin.patapouf.club` | `dmz.` to dmz-adm-agent; `dev.` to dev-agent; `patapouf.club` to srv-agent; `zeetim.com`, `insia.net` to Zeetim DNS; rest to Cloudflare over TLS |
 | SERVER | srv-agent 10.0.10.1 | home names | rest to Cloudflare |
 | DEV | dev-agent 10.0.50.1 | `*.dev.patapouf.club` | `patapouf.club` to srv-agent; `zeetim.com`, `insia.net` to Zeetim DNS (no fallback); rest to Cloudflare |
 | USER | AdGuard 10.0.10.10 (filtering) | nothing | `patapouf.club` to srv-agent; rest to Cloudflare |
@@ -88,36 +90,39 @@ Visibility:
 | DEV | dev + home + public + Zeetim |
 | ADMIN, VPN | admin + dmz + dev + home + public + Zeetim |
 
-- **Admin and dmz names exist only in adm-agent, dmz-adm-agent and
-  adm-dns.** Nothing below ADMIN can query adm-dns, and dmz-adm-agent only
-  answers adm-dns.
+- **Admin and dmz names exist only in adm-agent and dmz-adm-agent.**
+  Nothing below ADMIN can query adm-agent, and dmz-adm-agent only answers
+  adm-agent's VPN peer.
 - **ADMIN and VPN get the same answers.** Hiding names isn't the
-  protection; the firewall is. adm-dns only refuses clients outside ADMIN
-  and VPN, so it is never an open resolver.
+  protection; the firewall is. adm-agent refuses clients outside ADMIN and
+  VPN, so it is never an open resolver.
 
-### adm-dns as the VPN resolver
+### adm-agent as the ADMIN and VPN resolver
 
-- **Listens on 10.0.0.9 only.** ADMIN clients and VPN clients both reach
-  it there (VPN clients through the gateway, from 10.0.40.0/24).
-  `access-control` allows 10.0.0.0/24 and 10.0.40.0/24, refuses the rest.
-- **A peer on the Management VPN** (10.0.40.2), used for outgoing queries
-  only. Its `AllowedIPs` lists **only the agents' addresses** (10.0.60.5,
-  10.0.50.1, 10.0.10.1): queries to them leave through the tunnel with a
-  VPN source address. Everything else, replies to clients included, uses
-  eth0. 10.0.40.0/24 must never be in `AllowedIPs`, or replies to VPN
-  clients would leave through the tunnel and be dropped.
+- **Listens for DNS on 10.0.0.9**, adm-dns's address, taken over as a
+  second address of adm-agent: ADMIN DHCP and the WireGuard clients'
+  `DNS = 10.0.0.9` don't change. ADMIN clients and VPN clients (through
+  the gateway, from 10.0.40.0/24) both reach it there; `allow` is
+  10.0.0.0/24 and 10.0.40.0/24.
+- **A peer on the Management VPN** (10.0.40.2), for outgoing DNS queries
+  only. Its `AllowedIPs` lists **only the lower agents' addresses**
+  (10.0.60.5, 10.0.50.1, 10.0.10.1): queries to them leave through the
+  tunnel with a VPN source address. Everything else, replies to clients
+  and queries to Cloudflare and Zeetim included, uses eth0. 10.0.40.0/24
+  must never be in `AllowedIPs`, or replies to VPN clients would leave
+  through the tunnel and be dropped.
 - **Restricted peer**: a UniFi rule, placed before the VPN allow rules,
-  lets 10.0.40.2 reach only port 53 on the agents and blocks the rest. The
-  peer is a DNS forwarder, never a second owner.
-- **Config**: one `forward-zone` per suffix (table above), `private-domain`
-  for `patapouf.club`, `zeetim.com` and `insia.net` (their answers are
-  private addresses), `domain-insecure` for the Zeetim zones. The
-  hand-written `local-data` list goes away, except temporary overrides
-  like `hermes.insia.net`.
-- **VPN clients keep `DNS = 10.0.0.9`.** WireGuard accepts several DNS
-  servers, but only as fallbacks for every name, not one per domain, so
-  one resolver that forwards is the only portable setup (Android and iOS
-  can't route DNS per domain).
+  lets 10.0.40.2 reach only port 53 on those agents and blocks the rest.
+  The peer is a DNS forwarder, never a second owner.
+- **Forwarders**: `dmz.`, `dev.` and `patapouf.club` to their agents
+  (no fallback for `dmz.` and `dev.`, which hold only private names);
+  `zeetim.com` and `insia.net` to Zeetim DNS through the gateway's Zeetim
+  tunnel (traffic route moved from adm-dns to adm-agent); the rest to
+  Cloudflare over TLS. Temporary overrides (`hermes.insia.net`) become
+  static records.
+- **Why one resolver**: clients don't follow DNS referrals, and
+  WireGuard's several `DNS =` entries are fallbacks for every name, not
+  one server per domain (Android and iOS can't route DNS per domain).
 
 ## Components
 
@@ -160,7 +165,7 @@ certs: /certs
 zones:
   - {suffix: patapouf.club, dns: explicit}
 dns:
-  allow: [10.0.10.0/24, 10.0.50.1, 10.0.40.2]    # SERVER (AdGuard included), dev-agent, adm-dns's VPN peer
+  allow: [10.0.10.0/24, 10.0.50.1, 10.0.40.2]    # SERVER (AdGuard included), dev-agent, adm-agent's VPN peer
   forwarders: []
   upstreams:
     - {proto: tls, addr: "1.1.1.1:853", server_name: cloudflare-dns.com}
@@ -190,8 +195,8 @@ Per-agent specifics:
 
 | Agent | Notes |
 |---|---|
-| adm-agent | no longer proxies DMZ admin UIs; DNS clients are adm-dns only |
-| dmz-adm-agent | own `*.dmz` certificate; reaches DMZ apps' admin ports (Proxmox firewall); DNS answers adm-dns (via its VPN address) only |
+| adm-agent | no longer proxies DMZ admin UIs; resolver of ADMIN and VPN on 10.0.0.9; the only agent with a VPN peer |
+| dmz-adm-agent | own `*.dmz` certificate; reaches DMZ apps' admin ports (Proxmox firewall); no VPN peer, no outgoing DNS: it only answers adm-agent's peer 10.0.40.2 |
 | dmz-agent | `:443` with the `proxy_protocol` listener wrapper, accepted from haproxy 10.0.60.1 only; `:80` plain; no DNS |
 | dev-agent | Zeetim forwarders with `no_fallback`; UniFi traffic route to Zeetim DNS targets dev-agent instead of srv-adguard |
 | srv-agent | short-name redirects (`http://vault/`); AdGuard forwards `[/patapouf.club/]10.0.10.1` |
@@ -202,16 +207,16 @@ UniFi (zones) and Proxmox (DMZ guests):
 
 | Rule | Why |
 |---|---|
-| VPN peer 10.0.40.2 (adm-dns) to 10.0.60.5, 10.0.50.1, 10.0.10.1 UDP/TCP 53: allow; to anything else: block (before the VPN allow rules) | adm-dns forwards for ADMIN and VPN, and nothing more |
-| adm-dns 10.0.0.9 to adm-agent 10.0.0.4, 53 | same zone, direct on eth0 (not through the tunnel), no rule needed |
+| VPN peer 10.0.40.2 (adm-agent) to 10.0.60.5, 10.0.50.1, 10.0.10.1 UDP/TCP 53: allow; to anything else: block (before the VPN allow rules) | adm-agent forwards for ADMIN and VPN, and nothing more |
+| Zeetim DNS traffic route: srv-adguard and adm-dns replaced by dev-agent and adm-agent | Zeetim names for DEV, ADMIN and VPN |
 | DEV to srv-agent 10.0.10.1, 53 | replaces "DEV to SERVER AdGuard: allow DNS" |
 | srv-adguard 10.0.10.10 to srv-agent 53 | same zone, no rule needed |
 | VPN to dmz-adm-agent 80/443 | admin UIs of DMZ apps; already covered by "VPN to DMZ" (built-in) |
-| Proxmox `dmz-adm-agent`: in 80/443 from VPN, in 53 from 10.0.40.2; out to each app's admin port | replaces the apps' `adm_npm` rules |
+| Proxmox `dmz-adm-agent`: in 80/443 from VPN, in 53 from 10.0.40.2; out to each app's admin port only | replaces the apps' `adm_npm` rules |
 | Proxmox each DMZ app: in admin port from dmz-adm-agent | replaces `adm_npm` |
 | delete "ADMIN adm-npm to DMZ: allow admin UIs" | ADMIN no longer reaches into the DMZ |
 | to decide: delete "ADMIN to SERVER srv-npm" and "ADMIN to DMZ haproxy" | only useful if ADMIN hosts browse home or public sites; the owner browses from the VPN |
-| delete "ADMIN to AdGuard", "DEV to AdGuard DNS" when unused | DNS moved to the agents and adm-dns |
+| delete "ADMIN to AdGuard", "DEV to AdGuard DNS" when unused | DNS moved to the agents |
 
 ## Certificates
 
@@ -253,7 +258,7 @@ rendering are removed (they stay in git history, v0.2.0).
 |---|---|
 | Unit | zonedns (zones, forwarders, fallback, NXDOMAIN/NODATA, ACL, cache, EDNS, truncation); agent.yaml validation; rendering (golden JSON per example agent) |
 | Integration | Caddy in process: DNS over UDP and TCP, reloads under load, certwatch reloads |
-| Staging in a namespace | `scripts/staging.sh` on dev-build and in CI: two agents plus an Unbound standing in for adm-dns; apply, DNS through forwarding, HTTPS, redirects, reloads, renewal, restart |
+| Staging in a namespace | `scripts/staging.sh` on dev-build and in CI: adm-agent forwarding to a lower agent; apply, DNS through forwarding, HTTPS, redirects, reloads, renewal, restart |
 | Staging on the real network | each new agent next to its NPM on a temporary address; every name tested with `dig @agent` and `curl --resolve`, from each zone, before the switch |
 
 ## Migration, phase by phase
@@ -267,8 +272,8 @@ be rolled back by swapping the addresses back.
 | 1. Audit | list every site of the four NPMs and the features each uses (access lists, auth, paths, headers, upload limits) | each site maps to agent.yaml, or ozone gains the missing feature |
 | 2. srv-agent | new CT on a temporary IP; import srv-npm's sites; test; swap addresses; AdGuard `[/patapouf.club/]10.0.10.1`; SERVER DHCP DNS to 10.0.10.1 | USER and SERVER resolve and reach home sites; AdGuard holds no names |
 | 3. dev-agent | same, with Zeetim forwarders and DEV DHCP DNS to 10.0.50.1; move the Zeetim DNS traffic route to dev-agent; remove AdGuard's DEV profile | DEV resolves dev, home, public and Zeetim |
-| 4. adm-agent + adm-dns | adm-agent takes adm-npm's `*.admin` sites; adm-dns gets its VPN peer, restriction rule and forward zones | ADMIN and VPN resolve everything; nothing below sees admin names |
-| 5. dmz-adm-agent | new CT 10.0.60.5, `*.dmz` certificate, Proxmox rules; adm-dns forwards `dmz.`; delete "ADMIN adm-npm to DMZ" | DMZ admin UIs reachable from VPN only |
+| 4. adm-agent | takes adm-npm's `*.admin` sites, then adm-dns's address 10.0.0.9 with its VPN peer, restriction rule and forwarders; retire adm-dns | ADMIN and VPN resolve everything; nothing below sees admin names |
+| 5. dmz-adm-agent | new CT 10.0.60.5, `*.dmz` certificate, Proxmox rules; adm-agent forwards `dmz.`; delete "ADMIN adm-npm to DMZ" | DMZ admin UIs reachable from VPN only |
 | 6. dmz-agent | dmz-npm's public sites behind haproxy, PROXY v2 | external checks, client IPs logged, cdn websocket works |
 | 7. Cleanup | delete the NPMs, AdGuard's leftover rules, `certs-reload` on pve; update `docs/` | `docs/` describes ozone; old containers backed up for a month |
 
@@ -288,8 +293,9 @@ internal zones.
   2021. Each agent now owns its file; nothing reaches an agent from
   another zone except DNS questions. Built and released as v0.2.0, then
   dropped.
-- **adm-dns stays**, as the resolver of ADMIN and VPN, instead of
-  adm-agent forwarding to the lower agents.
+- **adm-agent is the resolver of ADMIN and VPN**, reaching the lower
+  agents through a restricted VPN peer; adm-dns is retired and its address
+  moves to adm-agent.
 - **DMZ admin UIs move to dmz-adm-agent** in the DMZ, instead of adm-agent
   proxying into the DMZ.
 - **Cache for internet answers only.**
@@ -299,7 +305,7 @@ internal zones.
 | Risk | Mitigation |
 |---|---|
 | A DNS bug in zonedns breaks resolution for a zone | the agent keeps its last good config; DHCP hands out the gateway as a second DNS server; staging before each switch |
-| adm-dns's VPN peer is compromised | the peer is limited to port 53 on the agents by a rule placed before the VPN allow rules |
+| adm-agent's VPN peer is misused (adm-agent compromised) | the peer is limited to port 53 on the agents by a rule placed before the VPN allow rules |
 | An agent is down | its names fail for everyone forwarding to it; private zones answer SERVFAIL rather than leaking to Cloudflare |
 | A Caddy or miekg/dns upgrade breaks a module | pinned versions; integration and staging tests on each upgrade |
 | A site needs an NPM feature ozone lacks | the phase 1 audit, before any migration |

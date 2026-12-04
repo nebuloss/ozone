@@ -3,6 +3,19 @@
 Every deviation from PLAN.md, and every choice the plan leaves open, with
 the reason. Newest first.
 
+## 2026-11-27: adm-agent resolves for ADMIN and VPN, adm-dns retired
+
+- **adm-agent is the resolver**, not adm-dns: it holds the Management VPN
+  peer (10.0.40.2) and reaches dmz-adm-agent, dev-agent and srv-agent
+  through it, port 53 only. One DNS implementation everywhere, one
+  container less. It takes adm-dns's address 10.0.0.9 so ADMIN DHCP and
+  the WireGuard clients' `DNS =` don't change.
+- **Only adm-agent has a VPN identity.** dmz-adm-agent, dev-agent and
+  srv-agent never open DNS connections to another zone; dmz-adm-agent in
+  particular only answers adm-agent and reaches DMZ apps' admin ports.
+- Supersedes the "adm-dns stays, as the resolver of ADMIN and VPN"
+  point below.
+
 ## 2026-11-27: self-contained agents, adm-dns as the VPN resolver
 
 Design revised after v0.2.0; PLAN.md rewritten.
