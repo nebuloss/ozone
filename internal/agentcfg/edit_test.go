@@ -99,6 +99,10 @@ func TestWriteFile(t *testing.T) {
 	if err := os.WriteFile(p, []byte("old\n"), 0o664); err != nil {
 		t.Fatal(err)
 	}
+	// Whatever the umask: the mode kept is the file's own.
+	if err := os.Chmod(p, 0o664); err != nil {
+		t.Fatal(err)
+	}
 	if err := WriteFile(p, []byte("new\n")); err != nil {
 		t.Fatal(err)
 	}
