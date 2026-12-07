@@ -24,6 +24,9 @@
           "listen": [
             "10.0.10.1:80"
           ],
+          "logs": {
+            "default_logger_name": "ozone"
+          },
           "routes": [
             {
               "handle": [
@@ -76,6 +79,9 @@
           "listen": [
             "10.0.10.1:443"
           ],
+          "logs": {
+            "default_logger_name": "ozone"
+          },
           "routes": [
             {
               "handle": [
@@ -150,21 +156,31 @@
         "10.0.40.2/32"
       ],
       "answer_ipv4": "10.0.10.1",
-      "default_upstreams": [
-        {
-          "addr": "1.1.1.1:853",
-          "proto": "tls",
-          "server_name": "cloudflare-dns.com"
-        },
-        {
-          "addr": "9.9.9.9:853",
-          "proto": "tls",
-          "server_name": "dns.quad9.net"
-        }
-      ],
       "listen": [
         "udp/10.0.10.1:53",
         "tcp/10.0.10.1:53"
+      ],
+      "servers": [
+        {
+          "name": "cloudflare-dns.com",
+          "upstreams": [
+            {
+              "addr": "1.1.1.1:853",
+              "proto": "tls",
+              "server_name": "cloudflare-dns.com"
+            }
+          ]
+        },
+        {
+          "name": "dns.quad9.net",
+          "upstreams": [
+            {
+              "addr": "9.9.9.9:853",
+              "proto": "tls",
+              "server_name": "dns.quad9.net"
+            }
+          ]
+        }
       ],
       "zones": [
         {
@@ -172,6 +188,26 @@
           "name": "patapouf.club"
         }
       ]
+    }
+  },
+  "logging": {
+    "logs": {
+      "default": {
+        "exclude": [
+          "http.log.access.ozone"
+        ]
+      },
+      "ozone_access": {
+        "encoder": {
+          "format": "json"
+        },
+        "include": [
+          "http.log.access.ozone"
+        ],
+        "writer": {
+          "output": "ozone"
+        }
+      }
     }
   }
 }

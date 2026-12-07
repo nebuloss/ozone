@@ -9,3 +9,14 @@
 # Keys and certificates never belong in git.
 *.key
 *.pem
+
+# The UI's build and dependencies; `make web` stages the build for go:embed.
+/web/node_modules/
+/web/dist/
+/internal/ui/webdist/*
+!/internal/ui/webdist/.gitkeep
+
+# A real database holds the network layout and the UI account.
+*.db
+*.db-wal
+*.db-shm

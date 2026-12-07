@@ -1,45 +1,37 @@
-// Package agentcfg holds an agent's configuration, from two files:
+// Package agentcfg is an agent's configuration, from two sources:
 //
-//   - config.yaml, written by hand (or by provisioning): the agent itself,
-//     its zones and DNS, and the sites and certificates that must always
-//     be there. The web UI shows them locked: never edited or removed.
-//   - managed.yaml, written by the web UI: the sites and certificates
-//     added there, freely edited.
+//   - /etc/ozone/config.yaml (File), what provisioning owns: the agent's
+//     name and address, its admin endpoint, the certificate files, how the
+//     web UI is reached and where the database is.
+//   - the database (internal/store), everything the web UI edits: zones
+//     (where the sites are named), PROXY protocol sources, DNS settings,
+//     DNS servers, static records (in named groups) and sites.
 //
-// Both are parsed strictly, merged, and validated as one before anything
-// is rendered. A certificate is a name and the paths of its files on the
-// agent; ozone only uses certificates, never issues them.
+// Merge puts them together into a Config, the one model the rest of ozone
+// renders, applies and checks, and Validate checks it whole. Load does
+// both for the commands that only read (check, apply, status).
+//
+// config.yaml once held everything; such a file's zones, dns, sites and
+// proxy_protocol sections (Legacy) are moved into the database by
+// `ozone import` (see Seed), and refused anywhere else.
 package agentcfg
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/netip"
 	"net/url"
-	"os"
+	"sort"
 	"strings"
 
 	"codeberg.org/miekg/dns/dnsutil"
-	"go.yaml.in/yaml/v3"
+
+	"github.com/nebuloss/ozone/internal/store"
 )
 
-// Default locations.
-const (
-	DefaultConfig  = "/etc/ozone/config.yaml"
-	DefaultManaged = "/var/lib/ozone/managed.yaml"
-)
-
-// Paths are the two files an agent's configuration comes from.
-type Paths struct {
-	Config  string // locked
-	Managed string // edited by the UI; may not exist
-}
-
-// DefaultPaths are the files ozone.service and the UI use.
-var DefaultPaths = Paths{Config: DefaultConfig, Managed: DefaultManaged}
+// DefaultConfig is the file ozone.service and the UI use.
+const DefaultConfig = "/etc/ozone/config.yaml"
 
 // DNS modes of a zone.
 const (
@@ -48,28 +40,40 @@ const (
 	DNSNone          = "none"          // no DNS for the zone
 )
 
-// Config is the merged configuration.
+// Config is an agent's whole configuration: config.yaml and the database
+// merged.
 type Config struct {
+	// From config.yaml.
+
 	// Name identifies the agent in logs and status output.
-	Name string `yaml:"name"`
+	Name string
 	// Address is where the sites are served, and the address their DNS
 	// names resolve to.
-	Address string `yaml:"address"`
+	Address string
 	// AdminListen is Caddy's local admin endpoint. Default
 	// localhost:2019. It is never exposed.
-	AdminListen string `yaml:"admin_listen,omitempty"`
-	// ProxyProtocol lists the load balancers (address or CIDR) allowed to
-	// send a PROXY header on :443. Others sending one are rejected.
-	ProxyProtocol []string `yaml:"proxy_protocol,omitempty"`
-	Zones         []Zone   `yaml:"zones"`
-	// DNS configures the resolver; absent when the agent serves no DNS.
-	DNS *DNS `yaml:"dns,omitempty"`
+	AdminListen string
+	// Database is the database's path.
+	Database string
 	// Certificates the sites can use.
-	Certificates []*Certificate `yaml:"certificates,omitempty"`
-	Sites        []*Site        `yaml:"sites"`
+	Certificates []*Certificate
 	// UI publishes the web UI as one of the agent's sites. Absent, the UI
 	// listens on every address, port 2080, over plain HTTP.
-	UI *UI `yaml:"ui,omitempty"`
+	UI *UI
+
+	// From the database.
+
+	// ProxyProtocol lists the load balancers (address or CIDR) allowed to
+	// send a PROXY header on :443. Others sending one are rejected.
+	ProxyProtocol []string
+	Zones         []Zone
+	// DNS configures the resolver; nil when DNS is off.
+	DNS *DNS
+	// Records are the static records, each answered by its exact name
+	// before anything else. Served only when DNS is on, but always
+	// validated.
+	Records []Record
+	Sites   []*Site
 }
 
 // UI is how the web UI is reached.
@@ -103,72 +107,59 @@ func (c *Config) UIURL() string {
 	return "http://" + net.JoinHostPort(c.Address, "2080") + "/"
 }
 
-// addUISite adds the UI's own site, locked, so it is validated, resolved,
-// served and checked like any other.
-func (c *Config) addUISite() {
-	if c.UI == nil {
-		return
-	}
-	c.UI.Name = Name(c.UI.Name)
-	c.Sites = append(c.Sites, &Site{
-		Name:        c.UI.Name,
-		Upstream:    "http://" + UILocalListen,
-		Certificate: c.UI.Certificate,
-		Locked:      true,
-		ui:          true,
-	})
-}
-
-// Managed is managed.yaml: what the UI adds.
-type Managed struct {
-	Certificates []*Certificate `yaml:"certificates,omitempty"`
-	Sites        []*Site        `yaml:"sites,omitempty"`
-}
-
 // Certificate is a named pair of files on the agent: the certificate
 // chain and its key (e.g. Certimate's fullchain.pem and privkey.pem).
 type Certificate struct {
 	Name string `yaml:"name"`
 	Cert string `yaml:"cert"`
 	Key  string `yaml:"key"`
-	// Locked is set for entries from config.yaml.
-	Locked bool `yaml:"-"`
 }
 
-// Zone is a suffix the agent serves.
+// Zone is a suffix the sites are named under.
 type Zone struct {
-	Suffix string `yaml:"suffix"`
-	// DNS is "authoritative" (default), "explicit" or "none".
-	DNS string `yaml:"dns,omitempty"`
+	Suffix string
+	// DNS is "authoritative", "explicit" or "none".
+	DNS string
 }
 
 // DNS is the agent's resolver.
 type DNS struct {
 	// Listen holds the addresses DNS is served on (UDP and TCP, port 53).
 	// Default: the agent's address.
-	Listen []string `yaml:"listen,omitempty"`
+	Listen []string
 	// Allow lists the clients (address or CIDR) that may query.
-	Allow []string `yaml:"allow"`
-	// Forwarders send names under a suffix to other servers: other agents
-	// (only where the firewall already lets this zone reach them) or
-	// private servers such as Zeetim's.
-	Forwarders []Forwarder `yaml:"forwarders,omitempty"`
-	// Upstreams receive every other name. Their answers are cached.
-	Upstreams []Upstream `yaml:"upstreams,omitempty"`
-	// Records are static names added to the site names.
-	Records []Record `yaml:"records,omitempty"`
+	Allow []string
+	// Servers receive the names the agent doesn't own: by the most
+	// specific of their names, else the defaults (no names) in order.
+	Servers []Server
 }
 
-// Forwarder sends names under Suffix to Upstreams.
-type Forwarder struct {
-	Suffix    string     `yaml:"suffix"`
-	Upstreams []Upstream `yaml:"upstreams"`
-	// NoFallback keeps these names away from the default upstreams when
-	// every forwarder upstream fails.
-	NoFallback bool `yaml:"no_fallback,omitempty"`
+// Server is a DNS server names are forwarded to.
+type Server struct {
+	ID int64
+	// Name is how the UI, the logs and the status report call it.
+	Name      string
+	Upstreams []Upstream
+	// Names are the names it answers, each with everything below it.
+	// None: it is a default server.
+	Names []string
+	// Except are names below Names it doesn't answer: they go to the
+	// next most specific server, or the defaults.
+	Except []string
+	// Reject lists networks (CIDR or address): an answer with an A or
+	// AAAA record in one counts as the server failing.
+	Reject []string
+	// NoFallback keeps its names away from the default servers when it
+	// fails: the client gets SERVFAIL.
+	NoFallback bool
+	Position   int
 }
 
-// Upstream is a DNS server: "udp" (default), "tcp" or "tls".
+// Default reports whether s is a default server.
+func (s *Server) Default() bool { return len(s.Names) == 0 }
+
+// Upstream is an address of a DNS server: "udp" (default), "tcp" or
+// "tls".
 type Upstream struct {
 	Proto      string `yaml:"proto,omitempty"`
 	Addr       string `yaml:"addr"`
@@ -177,6 +168,9 @@ type Upstream struct {
 
 // Record is a static A, AAAA or CNAME record.
 type Record struct {
+	ID int64 `yaml:"-"`
+	// Group is the name of the group it is filed in (the database's).
+	Group string `yaml:"-"`
 	Name  string `yaml:"name"`
 	Type  string `yaml:"type"`
 	Value string `yaml:"value"`
@@ -195,8 +189,6 @@ type Site struct {
 	WebsocketUpstream string `yaml:"websocket_upstream,omitempty"`
 	// ShortName also answers http://<first label>/ with a redirect.
 	ShortName bool `yaml:"short_name,omitempty"`
-	// Locked is set for entries from config.yaml.
-	Locked bool `yaml:"-"`
 	// ui is set on the site the ui section adds.
 	ui bool
 }
@@ -204,143 +196,87 @@ type Site struct {
 // HTTPS reports whether the site is served over HTTPS.
 func (s *Site) HTTPS() bool { return s.Certificate != "" }
 
-// Load reads both files, merges and validates them. A missing managed
-// file is an empty one.
-func Load(p Paths) (*Config, error) {
-	c, err := readConfig(p.Config)
-	if err != nil {
-		return nil, err
-	}
-	m, err := ReadManaged(p.Managed)
-	if err != nil {
-		return nil, err
-	}
-	c.Merge(m)
-	c.normalize()
-	c.addUISite()
-	if err := c.Validate(); err != nil {
-		return nil, err
-	}
-	return c, nil
-}
+// UISite reports whether the site is the web UI's own, from config.yaml's
+// ui section: it isn't in the database.
+func (s *Site) UISite() bool { return s.ui }
 
-func readConfig(path string) (*Config, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
+// Merge builds the configuration from config.yaml and the database, with
+// the defaults applied. It doesn't validate: see Validate.
+func Merge(f *File, d *store.Data) *Config {
+	c := &Config{
+		Name:        f.Name,
+		Address:     f.Address,
+		AdminListen: f.AdminListen,
+		Database:    f.DatabasePath(),
 	}
-	defer f.Close()
-	var c Config
-	if err := decode(f, &c); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	for _, x := range c.Certificates {
+	for _, x := range f.Certificates {
 		if x != nil {
-			x.Locked = true
+			cp := *x
+			x = &cp
+		}
+		c.Certificates = append(c.Certificates, x)
+	}
+	if f.UI != nil {
+		ui := *f.UI
+		c.UI = &ui
+	}
+	if d == nil {
+		d = &store.Data{}
+	}
+	c.ProxyProtocol = append([]string(nil), d.ProxyProtocol...)
+	for _, z := range d.Zones {
+		c.Zones = append(c.Zones, Zone{Suffix: z.Suffix, DNS: z.Mode})
+	}
+	groups := map[int64]string{}
+	for _, g := range d.Groups {
+		groups[g.ID] = g.Name
+	}
+	for _, r := range d.Records {
+		c.Records = append(c.Records, Record{ID: r.ID, Group: groups[r.GroupID], Name: r.Name, Type: r.Type, Value: r.Value})
+	}
+	if d.DNS.Enabled {
+		c.DNS = &DNS{Listen: append([]string(nil), d.DNS.Listen...), Allow: append([]string(nil), d.DNS.Allow...)}
+		for _, x := range d.Servers {
+			srv := Server{
+				ID: x.ID, Name: x.Name, NoFallback: x.NoFallback, Position: x.Position,
+				Names: append([]string(nil), x.Names...), Except: append([]string(nil), x.Except...), Reject: append([]string(nil), x.Reject...),
+			}
+			for _, u := range x.Upstreams {
+				srv.Upstreams = append(srv.Upstreams, Upstream{Proto: u.Proto, Addr: u.Addr, ServerName: u.ServerName})
+			}
+			c.DNS.Servers = append(c.DNS.Servers, srv)
 		}
 	}
-	for _, x := range c.Sites {
-		if x != nil {
-			x.Locked = true
-		}
-	}
-	return &c, nil
-}
-
-// ReadManaged reads managed.yaml; a missing file is empty.
-func ReadManaged(path string) (*Managed, error) {
-	var m Managed
-	if path == "" {
-		return &m, nil
-	}
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return &m, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	if err := decode(f, &m); err != nil && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return &m, nil
-}
-
-func decode(r io.Reader, v any) error {
-	dec := yaml.NewDecoder(r)
-	dec.KnownFields(true)
-	err := dec.Decode(v)
-	if errors.Is(err, io.EOF) {
-		return io.EOF
-	}
-	return err
-}
-
-// Merge appends the managed entries (unlocked) to c.
-func (c *Config) Merge(m *Managed) {
-	for _, x := range m.Certificates {
-		if x != nil {
-			x.Locked = false
-			c.Certificates = append(c.Certificates, x)
-		}
-	}
-	for _, x := range m.Sites {
-		if x != nil {
-			x.Locked = false
-			c.Sites = append(c.Sites, x)
-		}
-	}
-}
-
-// Managed returns the unlocked entries, as managed.yaml holds them.
-func (c *Config) Managed() *Managed {
-	m := &Managed{}
-	for _, x := range c.Certificates {
-		if !x.Locked {
-			m.Certificates = append(m.Certificates, x)
-		}
-	}
-	for _, x := range c.Sites {
-		if !x.Locked {
-			m.Sites = append(m.Sites, x)
-		}
-	}
-	return m
-}
-
-// Parse reads a single config.yaml strictly (everything locked), applies
-// the defaults and validates it.
-func Parse(r io.Reader) (*Config, error) {
-	var c Config
-	if err := decode(r, &c); err != nil {
-		if errors.Is(err, io.EOF) {
-			return nil, errors.New("empty file")
-		}
-		return nil, err
-	}
-	for _, x := range c.Certificates {
-		if x != nil {
-			x.Locked = true
-		}
-	}
-	for _, x := range c.Sites {
-		if x != nil {
-			x.Locked = true
-		}
+	for _, x := range d.Sites {
+		c.Sites = append(c.Sites, &Site{
+			Name: x.Name, Upstream: x.Upstream, Certificate: x.Certificate,
+			WebsocketUpstream: x.WebsocketUpstream, TLSInsecureUpstream: x.TLSInsecureUpstream, ShortName: x.ShortName,
+		})
 	}
 	c.normalize()
 	c.addUISite()
-	if err := c.Validate(); err != nil {
-		return nil, err
+	return c
+}
+
+// addUISite adds the UI's own site, so it is validated, resolved, served
+// and checked like any other.
+func (c *Config) addUISite() {
+	if c.UI == nil {
+		return
 	}
-	return &c, nil
+	c.UI.Name = Name(c.UI.Name)
+	c.Sites = append(c.Sites, &Site{
+		Name:        c.UI.Name,
+		Upstream:    "http://" + UILocalListen,
+		Certificate: c.UI.Certificate,
+		ui:          true,
+	})
 }
 
 // Certificate returns the certificate called name.
 func (c *Config) Certificate(name string) *Certificate {
 	for _, x := range c.Certificates {
-		if x.Name == name {
+		if x != nil && x.Name == name {
 			return x
 		}
 	}
@@ -355,31 +291,6 @@ func (c *Config) Site(name string) *Site {
 		}
 	}
 	return nil
-}
-
-// Marshal writes v (a Config or a Managed) as YAML.
-func Marshal(v any) ([]byte, error) {
-	if c, ok := v.(*Config); ok {
-		// The ui section's site is derived, not written.
-		cp := *c
-		cp.Sites = nil
-		for _, s := range c.Sites {
-			if !s.ui {
-				cp.Sites = append(cp.Sites, s)
-			}
-		}
-		v = &cp
-	}
-	var b bytes.Buffer
-	enc := yaml.NewEncoder(&b)
-	enc.SetIndent(2)
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	if err := enc.Close(); err != nil {
-		return nil, err
-	}
-	return b.Bytes(), nil
 }
 
 func (c *Config) normalize() {
@@ -399,6 +310,10 @@ func (c *Config) normalize() {
 			c.Zones[i].DNS = DNSAuthoritative
 		}
 	}
+	for i := range c.Records {
+		c.Records[i].Name = Name(c.Records[i].Name)
+		c.Records[i].Type = strings.ToUpper(c.Records[i].Type)
+	}
 	for _, s := range c.Sites {
 		if s != nil {
 			s.Name = Name(s.Name)
@@ -408,12 +323,22 @@ func (c *Config) normalize() {
 		if len(c.DNS.Listen) == 0 && c.Address != "" {
 			c.DNS.Listen = []string{c.Address}
 		}
-		for i := range c.DNS.Forwarders {
-			c.DNS.Forwarders[i].Suffix = Name(c.DNS.Forwarders[i].Suffix)
-		}
-		for i := range c.DNS.Records {
-			c.DNS.Records[i].Name = Name(c.DNS.Records[i].Name)
-			c.DNS.Records[i].Type = strings.ToUpper(c.DNS.Records[i].Type)
+		sort.SliceStable(c.DNS.Servers, func(i, j int) bool { return c.DNS.Servers[i].Position < c.DNS.Servers[j].Position })
+		for i := range c.DNS.Servers {
+			x := &c.DNS.Servers[i]
+			x.Name = strings.TrimSpace(x.Name)
+			for j := range x.Names {
+				x.Names[j] = Name(x.Names[j])
+			}
+			for j := range x.Except {
+				x.Except[j] = Name(x.Except[j])
+			}
+			for j := range x.Upstreams {
+				x.Upstreams[j].Proto = strings.ToLower(x.Upstreams[j].Proto)
+				if x.Upstreams[j].Proto == "" {
+					x.Upstreams[j].Proto = "udp"
+				}
+			}
 		}
 	}
 }
@@ -441,8 +366,11 @@ func (c *Config) ZoneOf(name string) (Zone, bool) {
 	return best, found
 }
 
-// ServesDNS reports whether any zone has DNS.
+// ServesDNS reports whether DNS is on and some zone has it.
 func (c *Config) ServesDNS() bool {
+	if c.DNS == nil {
+		return false
+	}
 	for _, z := range c.Zones {
 		if z.DNS != DNSNone {
 			return true
@@ -476,7 +404,7 @@ func (c *Config) Validate() error {
 			bad("certificate %q: name must be letters, digits, '-' or '.'", x.Name)
 		}
 		if certs[x.Name] {
-			bad("certificate %s: %s", x.Name, already(x.Locked))
+			bad("certificate %s: listed twice", x.Name)
 		}
 		certs[x.Name] = true
 		if !strings.HasPrefix(x.Cert, "/") || !strings.HasPrefix(x.Key, "/") {
@@ -493,26 +421,24 @@ func (c *Config) Validate() error {
 		bad("no zones")
 	}
 	seen := map[string]bool{}
-	for i, z := range c.Zones {
+	for _, z := range c.Zones {
 		if !validName(z.Suffix) {
-			bad("zones[%d]: suffix %q is not a domain name", i, z.Suffix)
+			bad("zone %q is not a domain name", z.Suffix)
 		}
 		if seen[z.Suffix] {
-			bad("zones[%d]: suffix %s listed twice", i, z.Suffix)
+			bad("zone %s: listed twice", z.Suffix)
 		}
 		seen[z.Suffix] = true
 		switch z.DNS {
 		case DNSAuthoritative, DNSExplicit, DNSNone:
 		default:
-			bad("zones[%d]: dns %q (want %s, %s or %s)", i, z.DNS, DNSAuthoritative, DNSExplicit, DNSNone)
+			bad("zone %s: mode %q (want %s, %s or %s)", z.Suffix, z.DNS, DNSAuthoritative, DNSExplicit, DNSNone)
 		}
 	}
-	switch {
-	case c.ServesDNS() && c.DNS == nil:
-		bad("a zone serves DNS but there is no dns section")
-	case c.DNS != nil:
+	if c.DNS != nil {
 		c.validateDNS(bad)
 	}
+	c.validateRecords(bad)
 
 	names := map[string]bool{}
 	for i, s := range c.Sites {
@@ -524,12 +450,15 @@ func (c *Config) Validate() error {
 		if s.Name == "" {
 			where = fmt.Sprintf("sites[%d]", i)
 		}
+		if s.ui {
+			where += " (config.yaml's ui section)"
+		}
 		if !validName(s.Name) || strings.Contains(s.Name, "*") {
 			bad("%s: %q is not a host name", where, s.Name)
 			continue
 		}
 		if names[s.Name] {
-			bad("%s: %s", where, already(s.Locked))
+			bad("%s: listed twice", where)
 		}
 		names[s.Name] = true
 		if _, ok := c.ZoneOf(s.Name); !ok {
@@ -557,71 +486,105 @@ func (c *Config) validateDNS(bad func(string, ...any)) {
 	d := c.DNS
 	for _, l := range d.Listen {
 		if _, err := netip.ParseAddr(l); err != nil {
-			bad("dns.listen %q is not an IP address", l)
+			bad("dns listen %q is not an IP address", l)
 		}
 	}
 	if len(d.Allow) == 0 {
-		bad("dns.allow is empty, nobody could query it")
+		bad("dns allow is empty, nobody could query it")
 	}
 	for _, s := range d.Allow {
 		if !validPrefix(s) {
-			bad("dns.allow %q is not an address or CIDR", s)
+			bad("dns allow %q is not an address or CIDR", s)
 		}
 	}
-	seen := map[string]bool{}
-	for i, f := range d.Forwarders {
-		if !validName(f.Suffix) {
-			bad("dns.forwarders[%d]: suffix %q is not a domain name", i, f.Suffix)
-			continue
+	servers := map[string]bool{}
+	owner := map[string]string{} // name -> the server listing it
+	for _, x := range d.Servers {
+		where := "DNS server " + x.Name
+		if x.Name == "" {
+			bad("a DNS server has no name")
+			where = "a DNS server"
 		}
-		if seen[f.Suffix] {
-			bad("dns.forwarders[%d]: suffix %s listed twice", i, f.Suffix)
+		if servers[strings.ToLower(x.Name)] {
+			bad("%s: listed twice", where)
 		}
-		seen[f.Suffix] = true
-		// A forwarder inside an authoritative zone would never be asked.
-		if z, ok := c.ZoneOf(f.Suffix); ok && z.DNS == DNSAuthoritative {
-			bad("dns.forwarders[%d]: %s is inside this agent's authoritative zone %s", i, f.Suffix, z.Suffix)
+		servers[strings.ToLower(x.Name)] = true
+		if len(x.Upstreams) == 0 {
+			bad("%s: no upstreams", where)
 		}
-		if len(f.Upstreams) == 0 {
-			bad("dns.forwarders[%d]: no upstreams", i)
-		}
-		for j, u := range f.Upstreams {
+		for j, u := range x.Upstreams {
 			if err := checkDNSUpstream(u); err != nil {
-				bad("dns.forwarders[%d].upstreams[%d]: %v", i, j, err)
+				bad("%s: upstream %d: %v", where, j+1, err)
+			}
+		}
+		for _, n := range x.Names {
+			if !validName(n) {
+				bad("%s: %q is not a domain name", where, n)
+				continue
+			}
+			if o, ok := owner[n]; ok && o != x.Name {
+				bad("%s: %s is DNS server %s's too", where, n, o)
+			}
+			owner[n] = x.Name
+			// A server inside an authoritative zone would never be asked.
+			if z, ok := c.ZoneOf(n); ok && z.DNS == DNSAuthoritative {
+				bad("%s: %s is inside this agent's authoritative zone %s", where, n, z.Suffix)
+			}
+		}
+		for _, n := range x.Except {
+			if !validName(n) {
+				bad("%s: except %q is not a domain name", where, n)
+				continue
+			}
+			under := len(x.Names) == 0
+			for _, m := range x.Names {
+				under = under || Under(n, m)
+			}
+			if !under {
+				bad("%s: except %s is not under any of its names", where, n)
+			}
+		}
+		for _, p := range x.Reject {
+			if !validPrefix(p) {
+				bad("%s: reject %q is not an address or CIDR", where, p)
 			}
 		}
 	}
-	for i, u := range d.Upstreams {
-		if err := checkDNSUpstream(u); err != nil {
-			bad("dns.upstreams[%d]: %v", i, err)
+}
+
+// validateRecords checks the static records: each a valid A, AAAA or
+// CNAME, under any name but a site's (the site's own answer would be
+// lost).
+func (c *Config) validateRecords(bad func(string, ...any)) {
+	sites := map[string]bool{}
+	for _, x := range c.Sites {
+		if x != nil {
+			sites[Name(x.Name)] = true
 		}
 	}
-	for i, r := range d.Records {
+	for _, r := range c.Records {
+		where := "record " + r.Name
 		if !validName(strings.TrimPrefix(r.Name, "*.")) {
-			bad("dns.records[%d]: %q is not a name", i, r.Name)
+			bad("record %q: not a name", r.Name)
+			continue
+		}
+		if sites[r.Name] {
+			bad("%s: %s is the name of site %s, which answers it", where, r.Name, r.Name)
 		}
 		switch r.Type {
 		case "A", "AAAA":
 			ip, err := netip.ParseAddr(r.Value)
 			if err != nil || (r.Type == "A") != ip.Is4() {
-				bad("dns.records[%d]: %q is not an %s value", i, r.Value, r.Type)
+				bad("%s: %q is not an %s value", where, r.Value, r.Type)
 			}
 		case "CNAME":
 			if !validName(Name(r.Value)) {
-				bad("dns.records[%d]: %q is not a name", i, r.Value)
+				bad("%s: %q is not a name", where, r.Value)
 			}
 		default:
-			bad("dns.records[%d]: type %q (want A, AAAA or CNAME)", i, r.Type)
+			bad("%s: type %q (want A, AAAA or CNAME)", where, r.Type)
 		}
 	}
-}
-
-// already explains a duplicate: a second entry with the same name.
-func already(locked bool) string {
-	if locked {
-		return "listed twice in config.yaml"
-	}
-	return "already exists (maybe locked in config.yaml)"
 }
 
 func validCertName(s string) bool {
@@ -664,6 +627,13 @@ func checkDNSUpstream(u Upstream) error {
 	}
 	if u.Addr == "" {
 		return errors.New("addr is required")
+	}
+	host := u.Addr
+	if h, _, err := net.SplitHostPort(u.Addr); err == nil {
+		host = h
+	}
+	if strings.EqualFold(u.Proto, "tls") && u.ServerName == "" && net.ParseIP(strings.Trim(host, "[]")) != nil {
+		return errors.New("server_name is required for tls to an IP address")
 	}
 	return nil
 }

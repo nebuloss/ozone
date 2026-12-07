@@ -4,13 +4,16 @@ One reverse proxy and one DNS server per trust zone, each agent
 self-contained. Declaring a site also declares its DNS name, so no
 resolver holds a hand-written list of internal names.
 
-- **Agents** (`cmd/ozone`): Caddy with two extra modules compiled in.
-  - `zonedns` answers the names of the sites the agent serves and forwards
-    other names by suffix.
+- **Agents** (`cmd/ozone`): Caddy with extra modules compiled in.
+  - `zonedns` answers the names of the sites the agent serves and sends
+    other names to DNS servers by name.
   - `certwatch` reloads when renewed certificate files appear.
+  - `accesslog` keeps the last 5000 HTTP requests and DNS queries in
+    memory, read live through the admin API (`/ozone/logs`).
 - **Web UI** (`ozone ui`): like Nginx Proxy Manager, add a site and switch
-  HTTPS on by picking a certificate. Certificates are files written by
-  Certimate; ozone only points at them.
+  HTTPS on by picking a certificate; set the zones and the DNS (servers,
+  records). Certificates are files written by Certimate; ozone only points
+  at them.
 
 Built for the patapouf.club home network. The design, data model, firewall
 needs and migration plan are in [PLAN.md](PLAN.md).
@@ -31,44 +34,96 @@ arm64). On an agent's container:
 curl -fsSL https://raw.githubusercontent.com/nebuloss/ozone/main/scripts/install.sh | sh -s -- --systemd
 ```
 
-Then write `/etc/ozone/config.yaml` (one example per agent in
-`deploy/agents/`) and:
+An agent's configuration has two parts:
+
+- `/etc/ozone/config.yaml`, what provisioning owns: the agent's name and
+  address, the certificate files, how the web UI is reached, and where
+  the database is. root's (`/etc/ozone` 0755, the file 0644); the web UI
+  shows it and never writes it.
+- the database, `/var/lib/ozone/ozone.db`: zones, DNS (settings, DNS
+  servers, groups of static records), sites, PROXY protocol sources and
+  the web UI's account. The web UI edits it; it belongs to the `ozone` user
+  (0600), in the state directory both units share.
+
+Provisioning writes `/etc/ozone/config.yaml` with the zones, DNS and sites
+too (one example per agent in `deploy/agents/`), then:
 
 ```sh
-ozone check     # validate the file
+ozone import    # move zones, dns and sites into the database (the file keeps its comments)
+ozone check     # validate the configuration, file and database together
 ozone apply     # load it into the running agent (whole, or not at all)
-ozone status    # served certificate, DNS answers, upstreams and forwarders
+ozone status    # served certificate, DNS answers, upstreams and DNS servers
 ```
 
-`ozone.service` runs `ozone run --resume` (the last applied config) and
-applies the configuration again after a restart.
+`check`, `apply` and `status` only read the database (`mode=ro`), so they
+can run as root next to the UI. `ozone.service` runs `ozone run --resume`
+(the last applied config) and applies the configuration again after a
+restart.
 
-### Sites and certificates
-
-A certificate is a name and the paths of its two files; a site picks one
-to be served over HTTPS (HTTP then redirects to it), or none for plain
-HTTP:
+### config.yaml
 
 ```yaml
+name: dev
+address: 10.0.50.1
 certificates:
   - {name: dev, cert: /certs/dev/fullchain.pem, key: /certs/dev/privkey.pem}
-sites:
-  - {name: forgejo.dev.patapouf.club, upstream: "http://10.0.50.7:3000", certificate: dev}
+ui: {name: proxy.dev.patapouf.club, certificate: dev}   # optional
+# database: /var/lib/ozone/ozone.db                     # the default
 ```
 
-What `config.yaml` lists is locked. The web UI adds its own entries to
-`/var/lib/ozone/managed.yaml`; both files make one configuration.
+A certificate is a name and the paths of its two files (Certimate's);
+ozone only points at them. A site picks one to be served over HTTPS (HTTP
+then redirects to it), or none for plain HTTP.
+
+### DNS servers
+
+Names the agent doesn't own go to a DNS server: a name ("Cloudflare",
+"ZEETIM-DNS"), its upstreams (UDP, TCP or DNS over TLS, tried in order),
+and:
+
+- `names`: the names it answers, each with everything below it. The most
+  specific match wins. A server without names is a default: defaults
+  answer every other name, in order.
+- `except`: names below those it must not be asked; the next most
+  specific server (or the defaults) gets them.
+- `reject`: networks; an answer with an address in one counts as the
+  server failing, like SERVFAIL.
+- `no_fallback`: when it fails, its names get SERVFAIL rather than going
+  to the defaults (private names Cloudflare must not see).
+
+Only answers from defaults are cached. The query log names the server that answered, and
+the DNS page can ask one server directly, from the agent.
+
+### Zones and records
+
+A zone is a suffix the sites are named under: each site's name resolves
+to the agent's address. Its mode says what happens to the zone's other
+names: `authoritative` (NXDOMAIN), `explicit` (they go on to the DNS
+servers) or `none` (no DNS, as on the DMZ agent). A zone still naming
+sites can't be removed.
+
+Static records (A, AAAA, CNAME) are the agent's own internal DNS, filed
+in named groups ("Zeetim overrides", "Lab") that only organise them;
+removing a group removes its records. A record may take any name but a
+site's, and is answered for exactly its name and type, before anything
+else: a record `hermes.insia.net` overrides that one name while the DNS
+server for `insia.net` still answers the rest of it, and another type of
+`hermes.insia.net` too. Under an authoritative zone, the record's name
+gets NODATA for its other types, like a site's.
 
 ### Web UI
 
+`ozone-ui.service` starts once config.yaml exists. Until it has a name,
+the UI listens on every address, port 2080, over plain HTTP, like NPM's
+port 81: open `http://<agent address>:2080/`. Its one account is set on
+the agent's console only, never from the web:
+
 ```sh
-ozone passwd                     # the one account, argon2id
-systemctl restart ozone-ui
+ozone passwd    # user (--user, default admin) and password (12 characters at least)
 ```
 
-Until it has a name, the UI listens on every address, port 2080, over
-plain HTTP, like NPM's port 81: open `http://<agent address>:2080/`. Then
-give it its own site in `config.yaml` and restart it:
+Until then the login page says to run it. Then give the UI its own site
+in `config.yaml` and restart it:
 
 ```yaml
 ui: {name: proxy.dev.patapouf.club, certificate: dev}
@@ -79,7 +134,27 @@ moves to 127.0.0.1:2080, reachable only through the agent.
 
 Each change is checked against the whole configuration (the certificate
 must load and cover the name) and applied at once; if the agent refuses
-it, nothing changes.
+it, nothing is saved. To change the password, or when it is lost, run
+`ozone passwd` again on the agent: every session of the UI ends.
+
+### Upgrading an agent from config.yaml alone
+
+An agent whose config.yaml still has `zones`, `dns`, `sites` or
+`proxy_protocol` is refused by `check`, `apply`, `status` and the UI
+until they move:
+
+```sh
+sudo sh install.sh --systemd    # the new release and units
+ozone import                    # those sections, and /etc/ozone/ui.passwd, into the database
+ozone apply
+systemctl restart ozone-ui
+```
+
+DNS forwarders and default upstreams become DNS servers named after their
+first address (or `server_name`); rename them in the UI. The zones become
+zones as they were; each static record goes into a group named after its
+parent domain (`hermes.insia.net` → `insia.net`), shared by the records
+of that domain.
 
 ## Release
 
@@ -89,8 +164,10 @@ git tag v0.3.0 && git push origin v0.3.0
 
 ## Build and test
 
-CI runs `make verify` (gofmt, vet, `test -race`), the staging run, and a
-reproducibility check. On dev-build:
+CI runs the UI typecheck, `make verify` (gofmt, vet, `test -race`), the
+staging run, and a reproducibility check. The web UI is TypeScript in
+`web/`, built into the binary by `make build` (Node 20.19 or later). On
+dev-build:
 
 ```sh
 scripts/remote.sh                      # gofmt check, build, vet, test -race

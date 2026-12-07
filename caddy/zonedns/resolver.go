@@ -4,10 +4,13 @@ import (
 	"context"
 	"net/netip"
 	"strings"
+	"time"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
 	"go.uber.org/zap"
+
+	"github.com/nebuloss/ozone/caddy/accesslog"
 )
 
 const (
@@ -18,12 +21,11 @@ const (
 )
 
 // resolver answers queries: owned names from the table, owned zones with
-// NXDOMAIN, everything else through forwarders and default upstreams.
+// NXDOMAIN, everything else through the DNS servers.
 type resolver struct {
 	table      *table
 	zones      zoneSet
-	forwarders forwarderSet
-	defaults   []upstream
+	servers    serverSet
 	exchanger  exchanger
 	cache      *cache
 	acl        *acl
@@ -37,8 +39,9 @@ type resolver struct {
 // ServeDNS implements dns.Handler. ctx is the server's, cancelled when it
 // shuts down.
 func (r *resolver) ServeDNS(ctx context.Context, w dns.ResponseWriter, req *dns.Msg) {
+	start := time.Now()
 	client := clientAddr(w.RemoteAddr())
-	resp, result := r.resolve(ctx, client, req)
+	resp, result, server := r.resolve(ctx, client, req)
 
 	limit := dns.MaxMsgSize
 	if la := w.LocalAddr(); la != nil && strings.HasPrefix(la.Network(), "udp") {
@@ -56,6 +59,20 @@ func (r *resolver) ServeDNS(ctx context.Context, w dns.ResponseWriter, req *dns.
 	}
 
 	r.stats.query(result)
+	live := accesslog.Entry{
+		Time:       start,
+		Kind:       "dns",
+		Client:     client.String(),
+		Result:     result,
+		Rcode:      dnsutil.RcodeToString(resp.Rcode),
+		Server:     server,
+		DurationMs: float64(time.Since(start)) / float64(time.Millisecond),
+	}
+	if len(req.Question) == 1 {
+		live.Host = strings.TrimSuffix(strings.ToLower(req.Question[0].Header().Name), ".")
+		live.QType = dnsutil.TypeToString(dns.RRToType(req.Question[0]))
+	}
+	accesslog.Add(live)
 	if r.logQueries {
 		var name, qtype string
 		if len(req.Question) == 1 {
@@ -66,6 +83,7 @@ func (r *resolver) ServeDNS(ctx context.Context, w dns.ResponseWriter, req *dns.
 			zap.String("name", name),
 			zap.String("type", qtype),
 			zap.String("result", result),
+			zap.String("server", server),
 			zap.String("rcode", dnsutil.RcodeToString(resp.Rcode)))
 	}
 }
@@ -85,34 +103,43 @@ func pack(m *dns.Msg, limit int) error {
 	return m.Pack()
 }
 
-// resolve computes the answer to req from client and the result label.
-func (r *resolver) resolve(ctx context.Context, client netip.Addr, req *dns.Msg) (*dns.Msg, string) {
+// resolve computes the answer to req from client, the result label, and
+// the name of the DNS server that answered when it was forwarded.
+func (r *resolver) resolve(ctx context.Context, client netip.Addr, req *dns.Msg) (*dns.Msg, string, string) {
 	if !r.acl.allowed(client) {
-		return reply(req, dns.RcodeRefused), resultRefused
+		return reply(req, dns.RcodeRefused), resultRefused, ""
 	}
 	// The agent's own checks come from loopback; only network clients
 	// are rate limited.
 	if !client.IsLoopback() && !r.limiter.allow(client) {
-		return reply(req, dns.RcodeRefused), resultLimited
+		return reply(req, dns.RcodeRefused), resultLimited, ""
 	}
 	if req.Opcode != dns.OpcodeQuery {
-		return reply(req, dns.RcodeNotImplemented), resultBad
+		return reply(req, dns.RcodeNotImplemented), resultBad, ""
 	}
 	if len(req.Question) != 1 {
-		return reply(req, dns.RcodeFormatError), resultBad
+		return reply(req, dns.RcodeFormatError), resultBad, ""
 	}
 	q := req.Question[0]
 	if q.Header().Class != dns.ClassINET {
-		return reply(req, dns.RcodeRefused), resultRefused
+		return reply(req, dns.RcodeRefused), resultRefused, ""
 	}
 	name := strings.ToLower(dnsutil.Fqdn(q.Header().Name))
 	qtype := dns.RRToType(q)
 
+	z := r.zones.find(name)
 	if rrs, ok := r.table.lookup(name); ok {
-		return r.answerOwned(req, name, qtype, rrs)
+		resp, result := r.answerOwned(req, name, qtype, rrs)
+		// A site's name is the agent's whole, and so is a name of an
+		// authoritative zone. A static record elsewhere answers its own
+		// types only: for another one the name goes on as usual.
+		if result != resultNoData || r.table.site(name) || (z != nil && !z.explicit) {
+			return resp, result, ""
+		}
 	}
-	if z := r.zones.find(name); z != nil && !z.explicit {
-		return r.answerMissing(req, name, qtype, z)
+	if z != nil && !z.explicit {
+		resp, result := r.answerMissing(req, name, qtype, z)
+		return resp, result, ""
 	}
 	return r.forward(ctx, req, name)
 }
@@ -169,48 +196,45 @@ func (r *resolver) answerMissing(req *dns.Msg, name string, qtype uint16, z *zon
 	return resp, resultNXDomain
 }
 
-// forward sends a name the agent doesn't own to its forwarder, then to the
-// default upstreams when the forwarder allows it. Only names no forwarder
-// claims are cached: forwarders point at other agents and private
-// servers, whose answers must be fresh so a change shows at once
-// everywhere; the cache is for internet names.
-func (r *resolver) forward(ctx context.Context, req *dns.Msg, name string) (*dns.Msg, string) {
-	var chains [][]upstream
-	f := r.forwarders.find(name)
-	switch {
-	case f != nil:
-		chains = append(chains, f.upstreams)
-		if f.fallback && len(r.defaults) > 0 {
-			chains = append(chains, r.defaults)
-		}
-	case len(r.defaults) > 0:
-		chains = append(chains, r.defaults)
+// forward sends a name the agent doesn't own to its DNS server, then to
+// the default servers when that one fails and allows it. Only names no
+// server claims are cached: servers with names point at other agents and
+// private resolvers, whose answers must be fresh so a change shows at
+// once everywhere; the cache is for internet names.
+func (r *resolver) forward(ctx context.Context, req *dns.Msg, name string) (*dns.Msg, string, string) {
+	var chain []*dnsServer
+	s := r.servers.find(name)
+	if s != nil {
+		chain = append(chain, s)
 	}
-	if len(chains) == 0 {
-		return reply(req, dns.RcodeRefused), resultRefused
+	if s == nil || s.fallback {
+		chain = append(chain, r.servers.defaultsFor(name)...)
+	}
+	if len(chain) == 0 {
+		return reply(req, dns.RcodeRefused), resultRefused, ""
 	}
 
-	cacheable := f == nil
+	cacheable := s == nil
 	key := cacheKey(req.Question[0], req.Security)
 	if cacheable {
-		if cached := r.cache.get(key); cached != nil {
-			return r.fromUpstream(req, cached), resultCache
+		if cached, server := r.cache.lookup(key); cached != nil {
+			return r.fromUpstream(req, cached), resultCache, server
 		}
 	}
 
-	for _, ups := range chains {
-		resp, _, err := forward(ctx, r.exchanger, ups, req)
+	for _, srv := range chain {
+		resp, err := forward(ctx, r.exchanger, srv, req)
 		if err != nil {
-			r.stats.upstreamFailure(upstreamsLabel(ups))
-			r.logger.Debug("forwarding failed", zap.String("name", name), zap.Error(err))
+			r.stats.upstreamFailure(srv.name)
+			r.logger.Debug("forwarding failed", zap.String("name", name), zap.String("server", srv.name), zap.Error(err))
 			continue
 		}
 		if cacheable {
-			r.cache.put(key, resp)
+			r.cache.store(key, resp, srv.name)
 		}
-		return r.fromUpstream(req, resp), resultForwarded
+		return r.fromUpstream(req, resp), resultForwarded, srv.name
 	}
-	return reply(req, dns.RcodeServerFailure), resultUpstream
+	return reply(req, dns.RcodeServerFailure), resultUpstream, ""
 }
 
 // fromUpstream adapts an upstream answer to the client's request: the
@@ -288,12 +312,4 @@ func retarget(rr dns.RR, name string) dns.RR {
 	c := rr.Clone()
 	c.Header().Name = name
 	return c
-}
-
-func upstreamsLabel(ups []upstream) string {
-	parts := make([]string, len(ups))
-	for i, u := range ups {
-		parts[i] = u.String()
-	}
-	return strings.Join(parts, ",")
 }

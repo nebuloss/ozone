@@ -1,5 +1,8 @@
 # srv-agent (SERVER): the home services. It owns only the home names under
 # patapouf.club; every other name there (public sites) goes to Cloudflare.
+#
+# Provisioning writes this file; `ozone import` then moves its zones, dns
+# and sites into the database, where the web UI edits them.
 name: srv
 address: 10.0.10.1
 zones:
@@ -10,7 +13,8 @@ dns:
     - {proto: tls, addr: "1.1.1.1:853", server_name: cloudflare-dns.com}
     - {proto: tls, addr: "9.9.9.9:853", server_name: dns.quad9.net}
 certificates:
-  # Certimate's files, bind-mounted read-only from pve /rpool/certs/home.
+  # Certimate's files, bind-mounted read-only from pve /rpool/certs/home
+  # (provisioning owns the mount; the web UI shows them, read-only).
   - {name: home, cert: /certs/home/fullchain.pem, key: /certs/home/privkey.pem}
 sites:
   - {name: vault.patapouf.club, upstream: "https://10.0.10.7:8000", certificate: home, tls_insecure_upstream: true, short_name: true}

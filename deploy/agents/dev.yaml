@@ -1,5 +1,8 @@
 # dev-agent (DEV): the dev services. It asks srv-agent for home names (DEV
 # may reach SERVER) and Zeetim's DNS for Zeetim's zones, never Cloudflare.
+#
+# Provisioning writes this file; `ozone import` then moves its zones, dns
+# and sites into the database, where the web UI edits them.
 name: dev
 address: 10.0.50.1
 zones:
@@ -16,7 +19,8 @@ dns:
   records:
     - {name: hermes.insia.net, type: A, value: 51.159.88.242}
 certificates:
-  # Certimate's files, bind-mounted read-only from pve /rpool/certs/dev.
+  # Certimate's files, bind-mounted read-only from pve /rpool/certs/dev
+  # (provisioning owns the mount; the web UI shows them, read-only).
   - {name: dev, cert: /certs/dev/fullchain.pem, key: /certs/dev/privkey.pem}
 sites:
   - {name: forgejo.dev.patapouf.club, upstream: "http://10.0.50.7:3000", certificate: dev}

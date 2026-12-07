@@ -13,6 +13,8 @@ import (
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
 	"go.uber.org/zap"
+
+	"github.com/nebuloss/ozone/caddy/accesslog"
 )
 
 // fakeExchanger answers from a per-upstream function and records calls.
@@ -70,22 +72,19 @@ var (
 )
 
 // newTestResolver owns example. (authoritative) and pub.example.
-// (explicit), forwards corp. and priv.corp. (no fallback), and defaults to
-// 9.9.9.9.
+// (explicit), forwards corp. to server "corp" and priv.corp. to "priv"
+// (no fallback), and defaults to "quad9" (9.9.9.9).
 func newTestResolver(t *testing.T, ex *fakeExchanger) *resolver {
 	t.Helper()
 	zones, err := buildZones([]Zone{{Name: "example."}, {Name: "pub.example.", Mode: ModeExplicit}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	fwd, err := buildForwarders([]Forwarder{
-		{Suffix: "corp.", Upstreams: []Upstream{{Addr: "10.1.0.1"}, {Addr: "10.1.0.2"}}},
-		{Suffix: "priv.corp.", Upstreams: []Upstream{{Addr: "10.1.0.3"}}, NoFallback: true},
+	servers, err := buildServers([]Server{
+		{Name: "quad9", Upstreams: []Upstream{{Addr: "9.9.9.9"}}},
+		{Name: "corp", Names: []string{"corp."}, Upstreams: []Upstream{{Addr: "10.1.0.1"}, {Addr: "10.1.0.2"}}},
+		{Name: "priv", Names: []string{"priv.corp."}, Upstreams: []Upstream{{Addr: "10.1.0.3"}}, NoFallback: true},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	def, err := buildUpstreams([]Upstream{{Addr: "9.9.9.9"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,17 +105,16 @@ func newTestResolver(t *testing.T, ex *fakeExchanger) *resolver {
 		tb.add(rr.Header().Name, rr)
 	}
 	return &resolver{
-		table:      tb,
-		zones:      zones,
-		forwarders: fwd,
-		defaults:   def,
-		exchanger:  ex,
-		cache:      newCache(64),
-		acl:        acl,
-		limiter:    newLimiter(-1),
-		stats:      newStats(),
-		logger:     zap.NewNop(),
-		serial:     42,
+		table:     tb,
+		zones:     zones,
+		servers:   servers,
+		exchanger: ex,
+		cache:     newCache(64),
+		acl:       acl,
+		limiter:   newLimiter(-1),
+		stats:     newStats(),
+		logger:    zap.NewNop(),
+		serial:    42,
 	}
 }
 
@@ -157,7 +155,7 @@ func TestResolveOwned(t *testing.T) {
 		{"own.pub.example.", dns.TypeA, dns.RcodeSuccess, resultLocal, "own.pub.example. A 10.0.10.4", false},
 	}
 	for _, tt := range tests {
-		resp, result := r.resolve(context.Background(), lan, query(tt.name, tt.qtype))
+		resp, result, _ := r.resolve(context.Background(), lan, query(tt.name, tt.qtype))
 		if resp.Rcode != tt.rcode || result != tt.result {
 			t.Errorf("%s %s: rcode %s result %s, want %s %s", tt.name, dns.TypeToString[tt.qtype],
 				dns.RcodeToString[resp.Rcode], result, dns.RcodeToString[tt.rcode], tt.result)
@@ -183,7 +181,7 @@ func TestResolveForwarding(t *testing.T) {
 	r := newTestResolver(t, ex)
 
 	// corp.: first upstream unreachable, second answers.
-	resp, result := r.resolve(context.Background(), lan, query("host.corp.", dns.TypeA))
+	resp, result, _ := r.resolve(context.Background(), lan, query("host.corp.", dns.TypeA))
 	if result != resultForwarded || strings.Join(answers(resp), "|") != "host.corp. A 10.1.9.9" {
 		t.Fatalf("corp.: %s %v", result, answers(resp))
 	}
@@ -196,24 +194,24 @@ func TestResolveForwarding(t *testing.T) {
 
 	// Forwarded names are never cached: asked again, asked again upstream.
 	ex.calls = nil
-	if _, result = r.resolve(context.Background(), lan, query("host.corp.", dns.TypeA)); result != resultForwarded || len(ex.calls) == 0 {
+	if _, result, _ = r.resolve(context.Background(), lan, query("host.corp.", dns.TypeA)); result != resultForwarded || len(ex.calls) == 0 {
 		t.Errorf("forwarder answer served from the cache: %s %v", result, ex.calls)
 	}
 
 	// The explicit zone forwards names it does not own.
-	resp, result = r.resolve(context.Background(), lan, query("www.pub.example.", dns.TypeA))
+	resp, result, _ = r.resolve(context.Background(), lan, query("www.pub.example.", dns.TypeA))
 	if result != resultForwarded || strings.Join(answers(resp), "|") != "www.pub.example. A 192.0.2.1" {
 		t.Errorf("explicit zone: %s %v", result, answers(resp))
 	}
 
 	// Anything else goes to the defaults, and is cached.
-	resp, result = r.resolve(context.Background(), lan, query("example.org.", dns.TypeA))
+	resp, result, _ = r.resolve(context.Background(), lan, query("example.org.", dns.TypeA))
 	if result != resultForwarded || len(resp.Answer) != 1 {
 		t.Errorf("default: %s %v", result, answers(resp))
 	}
 	ex.calls = nil
 	q := query("EXAMPLE.org.", dns.TypeA)
-	resp, result = r.resolve(context.Background(), lan, q)
+	resp, result, _ = r.resolve(context.Background(), lan, q)
 	if result != resultCache || len(ex.calls) != 0 || resp.ID != q.ID || resp.Question[0].Header().Name != "EXAMPLE.org." {
 		t.Errorf("cache: result %s calls %v id %d/%d q %v", result, ex.calls, resp.ID, q.ID, resp.Question)
 	}
@@ -231,7 +229,7 @@ func TestResolveFallback(t *testing.T) {
 	r := newTestResolver(t, ex)
 
 	// corp. falls back to the defaults once both its upstreams fail.
-	_, result := r.resolve(context.Background(), lan, query("host.corp.", dns.TypeA))
+	_, result, _ := r.resolve(context.Background(), lan, query("host.corp.", dns.TypeA))
 	if result != resultForwarded {
 		t.Errorf("corp. fallback: %s", result)
 	}
@@ -241,7 +239,7 @@ func TestResolveFallback(t *testing.T) {
 
 	// priv.corp. never reaches the defaults.
 	ex.calls = nil
-	resp, result := r.resolve(context.Background(), lan, query("db.priv.corp.", dns.TypeA))
+	resp, result, _ := r.resolve(context.Background(), lan, query("db.priv.corp.", dns.TypeA))
 	if result != resultUpstream || resp.Rcode != dns.RcodeServerFailure {
 		t.Errorf("priv.corp.: %s %s", result, dns.RcodeToString[resp.Rcode])
 	}
@@ -250,10 +248,10 @@ func TestResolveFallback(t *testing.T) {
 	}
 
 	snap := r.stats.snapshot()
-	if got := countOf(snap.UpstreamFailures, "udp://10.1.0.1:53,udp://10.1.0.2:53"); got != 1 {
+	if got := countOf(snap.UpstreamFailures, "corp"); got != 1 {
 		t.Errorf("corp. failures counted %d: %+v", got, snap.UpstreamFailures)
 	}
-	if got := countOf(snap.UpstreamFailures, "udp://10.1.0.3:53"); got != 1 {
+	if got := countOf(snap.UpstreamFailures, "priv"); got != 1 {
 		t.Errorf("priv.corp. failures counted %d: %+v", got, snap.UpstreamFailures)
 	}
 }
@@ -264,7 +262,7 @@ func TestResolveNXDomainIsFinal(t *testing.T) {
 		"9.9.9.9:53":  upstreamA("192.0.2.1"),
 	}}
 	r := newTestResolver(t, ex)
-	resp, _ := r.resolve(context.Background(), lan, query("gone.corp.", dns.TypeA))
+	resp, _, _ := r.resolve(context.Background(), lan, query("gone.corp.", dns.TypeA))
 	if resp.Rcode != dns.RcodeNameError || len(ex.calls) != 1 {
 		t.Errorf("NXDOMAIN not final: %s after %v", dns.RcodeToString[resp.Rcode], ex.calls)
 	}
@@ -273,32 +271,32 @@ func TestResolveNXDomainIsFinal(t *testing.T) {
 func TestResolveRefusals(t *testing.T) {
 	r := newTestResolver(t, &fakeExchanger{})
 
-	resp, result := r.resolve(context.Background(), public, query("vault.example.", dns.TypeA))
+	resp, result, _ := r.resolve(context.Background(), public, query("vault.example.", dns.TypeA))
 	if resp.Rcode != dns.RcodeRefused || result != resultRefused {
 		t.Errorf("outside client: %s %s", dns.RcodeToString[resp.Rcode], result)
 	}
 
-	r.defaults = nil
-	resp, result = r.resolve(context.Background(), lan, query("example.org.", dns.TypeA))
+	r.servers.defaults = nil
+	resp, result, _ = r.resolve(context.Background(), lan, query("example.org.", dns.TypeA))
 	if resp.Rcode != dns.RcodeRefused || result != resultRefused {
 		t.Errorf("nowhere to forward: %s %s", dns.RcodeToString[resp.Rcode], result)
 	}
 
 	chaos := query("version.bind.", dns.TypeTXT)
 	chaos.Question[0].Header().Class = dns.ClassCHAOS
-	if resp, _ := r.resolve(context.Background(), lan, chaos); resp.Rcode != dns.RcodeRefused {
+	if resp, _, _ := r.resolve(context.Background(), lan, chaos); resp.Rcode != dns.RcodeRefused {
 		t.Errorf("CHAOS: %s", dns.RcodeToString[resp.Rcode])
 	}
 
 	notify := query("example.", dns.TypeSOA)
 	notify.Opcode = dns.OpcodeNotify
-	if resp, result := r.resolve(context.Background(), lan, notify); resp.Rcode != dns.RcodeNotImplemented || result != resultBad {
+	if resp, result, _ := r.resolve(context.Background(), lan, notify); resp.Rcode != dns.RcodeNotImplemented || result != resultBad {
 		t.Errorf("NOTIFY: %s %s", dns.RcodeToString[resp.Rcode], result)
 	}
 
 	empty := new(dns.Msg)
 	empty.ID = 7
-	if resp, result := r.resolve(context.Background(), lan, empty); resp.Rcode != dns.RcodeFormatError || result != resultBad {
+	if resp, result, _ := r.resolve(context.Background(), lan, empty); resp.Rcode != dns.RcodeFormatError || result != resultBad {
 		t.Errorf("no question: %s %s", dns.RcodeToString[resp.Rcode], result)
 	}
 
@@ -306,7 +304,7 @@ func TestResolveRefusals(t *testing.T) {
 	for range 2 {
 		r.resolve(context.Background(), lan, query("vault.example.", dns.TypeA))
 	}
-	if _, result := r.resolve(context.Background(), lan, query("vault.example.", dns.TypeA)); result != resultLimited {
+	if _, result, _ := r.resolve(context.Background(), lan, query("vault.example.", dns.TypeA)); result != resultLimited {
 		t.Errorf("over the limit: %s", result)
 	}
 }
@@ -315,11 +313,11 @@ func TestResolveEDNS(t *testing.T) {
 	r := newTestResolver(t, &fakeExchanger{})
 	q := query("vault.example.", dns.TypeA)
 	q.UDPSize, q.Security = 4096, true
-	resp, _ := r.resolve(context.Background(), lan, q)
+	resp, _, _ := r.resolve(context.Background(), lan, q)
 	if resp.UDPSize != ednsSize || !resp.Security {
 		t.Errorf("EDNS answer: udp %d do %v", resp.UDPSize, resp.Security)
 	}
-	resp, _ = r.resolve(context.Background(), lan, query("vault.example.", dns.TypeA))
+	resp, _, _ = r.resolve(context.Background(), lan, query("vault.example.", dns.TypeA))
 	if resp.UDPSize != 0 || resp.Security {
 		t.Error("EDNS added for a client without it")
 	}
@@ -425,5 +423,25 @@ func TestLookup(t *testing.T) {
 	}
 	if _, err := new(App).Lookup(context.Background(), "x", dns.TypeA); err == nil {
 		t.Error("unprovisioned app answered")
+	}
+}
+
+func TestServeDNSLive(t *testing.T) {
+	r := newTestResolver(t, &fakeExchanger{})
+	before := accesslog.Since(context.Background(), 0, 0, 0).Last
+	w := &recorder{local: &net.TCPAddr{IP: net.ParseIP("10.0.10.1"), Port: 53}, remote: &net.TCPAddr{IP: net.ParseIP("10.0.10.5"), Port: 5353}}
+	r.ServeDNS(context.Background(), w, query("Many.Example.ORG.", dns.TypeAAAA))
+	var got []accesslog.Entry
+	for _, e := range accesslog.Since(context.Background(), before, 0, 0).Entries {
+		if e.Client == "10.0.10.5" {
+			got = append(got, e)
+		}
+	}
+	if len(got) != 1 {
+		t.Fatalf("live entries: %+v", got)
+	}
+	e := got[0]
+	if e.Kind != "dns" || e.Host != "many.example.org" || e.QType != "AAAA" || e.Result == "" || e.Rcode == "" || e.Time.IsZero() {
+		t.Errorf("live entry: %+v", e)
 	}
 }

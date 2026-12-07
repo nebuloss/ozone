@@ -145,13 +145,18 @@ A DNS server inside Caddy, written with `codeberg.org/miekg/dns` (v2).
 - **Zones**: `authoritative` (unknown names get NXDOMAIN with a SOA) or
   `explicit` (unknown names are forwarded). Names above owned names get
   NODATA.
-- **Forwarders**: suffix to upstreams (UDP, TCP, DNS over TLS), longest
-  match first, failover between upstreams, then the default upstreams
-  unless `no_fallback` is set.
+- **DNS servers**: each a name and its upstreams (UDP, TCP, DNS over
+  TLS, failover between them). A server with `names` answers them and
+  everything below; the most specific match wins, unless the name is
+  under one of that server's `except` entries (then the next most specific
+  server). Servers without names are the defaults, tried in order, and the
+  fallback of a failing server unless it has `no_fallback`. An answer with
+  an address in a server's `reject` networks counts as a failure. The
+  answering server is logged with each query.
 - **Access list and per-client rate limit**; loopback is exempt.
-- **Cache**: TTL-aware LRU. To change: **internet answers only** (default
-  upstreams); answers from other agents and private forwarders are never
-  cached, so a change is visible everywhere at once.
+- **Cache**: TTL-aware LRU, **internet answers only** (default servers);
+  answers from servers with names (other agents, private resolvers) are
+  never cached, so a change is visible everywhere at once.
 - **Sockets kept across reloads**: one socket per address while any config
   uses it, so no query is lost during a reload.
 - **Counters** in process; an optional query log.
@@ -164,46 +169,54 @@ reload is retried. Replaces the `certs-reload` path unit on pve.
 
 ### 3. Agent config, commands and web UI
 
-Each agent reads `/etc/ozone/config.yaml`, plus the web UI's
-`/var/lib/ozone/managed.yaml`, and builds its own Caddy config:
+Each agent's configuration has two parts. `/etc/ozone/config.yaml` holds
+what provisioning owns, root's and read-only for the UI:
 
 ```yaml
 name: srv
 address: 10.0.10.1
-zones:
-  - {suffix: patapouf.club, dns: explicit}
-dns:
-  allow: [10.0.10.0/24, 10.0.50.1, 10.0.40.2]    # SERVER (AdGuard included), dev-agent, adm-agent's VPN peer
-  forwarders: []
-  upstreams:
-    - {proto: tls, addr: "1.1.1.1:853", server_name: cloudflare-dns.com}
-    - {proto: tls, addr: "9.9.9.9:853", server_name: dns.quad9.net}
+# database: /var/lib/ozone/ozone.db     (the default)
 certificates:
   - {name: home, cert: /certs/home/fullchain.pem, key: /certs/home/privkey.pem}
-sites:
-  - {name: vault.patapouf.club, upstream: "https://10.0.10.7:8000", certificate: home, tls_insecure_upstream: true, short_name: true}
+ui: {name: proxy.patapouf.club, certificate: home}     # optional
 ```
+
+Everything else is in a SQLite database, `/var/lib/ozone/ozone.db`, edited
+from the web UI: the zones (the suffixes the sites are named under, and
+their DNS mode), the PROXY protocol sources, the DNS settings (on/off,
+listen, allow), the DNS servers, the static records (answered for their
+exact name and type before anything else, filed in named groups) and the
+sites. Provisioning writes the full file the way
+config.yaml used to be (`deploy/agents/` has one per agent: zones, `dns`
+with forwarders and upstreams, sites), then `ozone import` moves those
+sections into the database and removes them from the file, keeping its
+comments; forwarders and upstreams become DNS servers, and each static
+record goes into a group named after its parent domain.
 
 As in NPM, HTTPS is switched on per site by picking a certificate; a site
 without one is served over plain HTTP. A certificate is a name and the
 paths of its files: ozone never issues one.
 
-- `ozone check`: validate the file (every site under one of the agent's
-  suffixes, unique names, valid upstreams).
+- `ozone check`: validate the configuration, file and database together
+  (every site under one of the agent's suffixes, unique names, valid
+  upstreams, DNS servers).
 - `ozone apply`: validate, render and load into the local Caddy; the
   running config stays if it fails.
 - `ozone status`: the agent's own checks (served certificate, DNS answer
-  per site, upstream reachability, counters).
+  per site, upstream and DNS server reachability, counters).
+- `ozone import`: the legacy sections of config.yaml, and `ui.passwd`,
+  into an empty database.
 - **Web UI** (`ozone ui`, `ozone-ui.service`): on `http://<address>:2080`
   until `config.yaml` gives it a name (`ui: {name, certificate}`), then on
-  127.0.0.1:2080, published by the agent as one of its own HTTPS sites. Add, edit and remove sites,
-  switch HTTPS on by picking a certificate, declare certificates by their
-  file paths. Entries from `/etc/ozone/config.yaml` are shown locked; the
-  UI writes only `/var/lib/ozone/managed.yaml`. A change is validated
-  with the whole configuration (the certificate must load and cover the
-  name) and applied at once; if the agent refuses it, the file is put
-  back. One account (`ozone passwd`, argon2id), CSRF tokens, login
-  throttling. Never on DMZ agents, and reachable only from ADMIN and VPN.
+  127.0.0.1:2080, published by the agent as one of its own HTTPS sites.
+  Sites, zones, DNS settings, DNS servers (with a lookup through one
+  server, from the agent), groups of records; certificates are shown, read-only.
+  Each change runs in a database transaction: the whole configuration is
+  validated (the certificate must load and cover the name) and applied
+  before it commits; if the agent refuses it, nothing is committed. One
+  account, in the database (argon2id), set and changed only from the
+  console with `ozone passwd` (every session ends). CSRF tokens, login throttling. Never on DMZ agents,
+  and reachable only from ADMIN and VPN.
 
 ### 4. Agents' runtime
 
@@ -258,11 +271,12 @@ drops `*.dmz` before dmz-adm-agent exists, and adm-agent stops serving
 
 ```
 ozone/
-  caddy/zonedns/        Caddy app: DNS for the agent's sites, forwarders, ACL, cache
+  caddy/zonedns/        Caddy app: DNS for the agent's sites, DNS servers, ACL, cache
   caddy/certwatch/      Caddy app: reload on certificate changes
   caddy/agentapi/       /ozone/* checks on the local admin API
-  cmd/ozone/            the agent: Caddy + modules + check/apply/status/ui/passwd
-  internal/agentcfg/    configuration types and validation (from internal/model)
+  cmd/ozone/            the agent: Caddy + modules + check/apply/status/import/ui/passwd
+  internal/agentcfg/    configuration: config.yaml + database merged, validation, import
+  internal/store/       the SQLite database the web UI edits (migrations, account)
   internal/render/      configuration -> Caddy JSON (golden tests)
   internal/ui/          the web UI
   deploy/               ozone.service, ozone-ui.service, config.yaml examples per agent
@@ -272,16 +286,17 @@ ozone/
 Rework from v0.2.0: `internal/model` becomes the per-agent `agentcfg`;
 `internal/render` takes one agent's file; `ozone check|apply|status`
 replace the controller's commands. `cmd/ozonectl`, `internal/pki`,
-`internal/push`, `internal/store`, `internal/web` and the remote admin
-rendering are removed (they stay in git history, v0.2.0).
+`internal/push`, the controller's `internal/store`, `internal/web` and the
+remote admin rendering are removed (they stay in git history, v0.2.0).
+`internal/store` is back since, as each agent's own database.
 
 ## Tests
 
 | Level | What |
 |---|---|
-| Unit | zonedns (zones, forwarders, fallback, NXDOMAIN/NODATA, ACL, cache, EDNS, truncation); configuration validation; web UI (login, CSRF, certificate coverage, locked entries, rollback); rendering (golden JSON per example agent) |
+| Unit | zonedns (zones, DNS server choice, except, reject, fallback, no_fallback, NXDOMAIN/NODATA, ACL, cache, EDNS, truncation); the database (migrations, read-only readers, transactions); configuration validation and import; web UI (no account until `ozone passwd`, login, CSRF, certificate coverage, DNS endpoints, groups of records, rollback); rendering (golden JSON per example agent) |
 | Integration | Caddy in process: DNS over UDP and TCP, reloads under load, certwatch reloads |
-| Staging in a namespace | `scripts/staging.sh` on dev-build and in CI: adm-agent forwarding to a lower agent; apply, DNS through forwarding, HTTPS, redirects, reloads, renewal, restart |
+| Staging in a namespace | `scripts/staging.sh` on dev-build and in CI: import, adm-agent forwarding to a lower agent; apply, DNS through the DNS servers (except, reject), HTTPS, redirects, both web UIs, reloads, renewal, restart, password recovery |
 | Staging on the real network | each new agent next to its NPM on a temporary address; every name tested with `dig @agent` and `curl --resolve`, from each zone, before the switch |
 
 ## Migration, phase by phase
@@ -322,6 +337,10 @@ internal zones.
 - **DMZ admin UIs move to dmz-adm-agent** in the DMZ, instead of adm-agent
   proxying into the DMZ.
 - **Cache for internet answers only.**
+- **The web UI's data is in a database** (2026-12-04): config.yaml keeps
+  the agent's identity and certificate paths, which provisioning owns;
+  everything else, account included, is edited from the UI. Forwarders
+  and default upstreams became DNS servers.
 
 ## Risks
 

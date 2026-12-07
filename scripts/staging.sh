@@ -7,10 +7,13 @@
 #
 # "srv" (127.0.0.2) serves stage.test. "adm" (127.0.0.3) serves admin.test,
 # answers DNS on a second address (127.0.0.4, like adm-dns's 10.0.0.9) and
-# forwards stage.test to srv. Both start empty, as after install, and get
-# their config with `ozone apply`. Then: DNS through forwarding and its
-# freshness, HTTPS, redirects, status, a change, DNS during reloads,
-# certificate renewal, restart.
+# forwards stage.test to srv. Each is provisioned as an agent is: a full
+# config.yaml, moved into its database by `ozone import`. Both start empty,
+# as after install, and get their config with `ozone apply`. Then: DNS
+# through the DNS servers and its freshness, HTTPS, redirects, status, a
+# change, the web UI of each (an account only from the console, sites,
+# DNS servers with except and reject, groups of records, settings), DNS
+# during reloads, certificate renewal, restart, password recovery.
 set -euo pipefail
 
 if [ "${1:-}" != "--inside" ]; then
@@ -134,31 +137,32 @@ start_agent() { # start_agent NAME: as ozone.service does
 	pids+=($!)
 	last_pid=$!
 }
-oz() { "$OZONE" "$1" --config "$T/$2.yaml" --managed "$T/$2.managed.yaml"; } # oz COMMAND AGENT
+oz() { "$OZONE" "$1" --config "$T/$2.yaml"; } # oz COMMAND AGENT
 
-write_srv() { # write_srv [EXTRA-SITE]
-	cat >"$T/srv.yaml" <<EOF
+# Provisioning's files: the agent, its certificates and its database,
+# plus the zones, DNS and sites `ozone import` moves into the database.
+cat >"$T/srv.yaml" <<EOF
+# srv: written by provisioning.
 name: srv
 address: 127.0.0.2
 admin_listen: 127.0.0.2:2019
+database: $T/srv.db
 zones:
   - {suffix: stage.test, dns: authoritative}
 dns:
   allow: [127.0.0.0/8]
 certificates:
-  - {name: srv, cert: $T/certs/srv/fullchain.pem, key: $T/certs/srv/privkey.pem}
+  - {name: srv, cert: $T/certs/srv/fullchain.pem, key: $T/certs/srv/privkey.pem}   # Certimate's
 sites:
   - {name: app.stage.test, upstream: "http://127.0.0.1:9000", certificate: srv, short_name: true}
   - {name: down.stage.test, upstream: "http://127.0.0.1:9001", certificate: srv}
+  - {name: trap.stage.test, upstream: "http://127.0.0.1:9000", certificate: srv}
 EOF
-	if [ -n "${1:-}" ]; then
-		echo "  - {name: $1, upstream: \"http://127.0.0.1:9000\", certificate: srv}" >>"$T/srv.yaml"
-	fi
-}
 cat >"$T/adm.yaml" <<EOF
 name: adm
 address: 127.0.0.3
 admin_listen: 127.0.0.3:2019
+database: $T/adm.db
 zones:
   - {suffix: admin.test, dns: authoritative}
 dns:
@@ -175,6 +179,20 @@ sites:
   - {name: ui.admin.test, upstream: "http://127.0.0.1:9000", certificate: adm}
 EOF
 
+# sql AGENT STATEMENT: a change straight into the database, as if made
+# elsewhere and not applied yet.
+sql() {
+	python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute(sys.argv[2]); c.commit()' "$T/$1.db" "$2"
+}
+# json FIELD: read a field of the JSON on stdin (a.b for nested, [n] for lists).
+json() {
+	python3 -c 'import json, sys
+v = json.load(sys.stdin)
+for k in sys.argv[1].split("."):
+    v = v[int(k)] if k.isdigit() else v[k]
+print(v)' "$1"
+}
+
 step "setup"
 mkdir -p "$T/certs/srv" "$T/certs/adm" "$T/www"
 echo "hello from upstream" >"$T/www/index.html"
@@ -182,11 +200,17 @@ python3 -m http.server 9000 --bind 127.0.0.1 --directory "$T/www" >/dev/null 2>&
 pids+=($!)
 new_cert srv 30
 new_cert adm 30
-write_srv
+check "a full config.yaml is to import first" expect_out "run \`ozone import\`" oz check srv
+check "srv: ozone import" expect_out "1 zone(s), 0 DNS server(s), 0 record(s) in 0 group(s), 3 site(s)" oz import srv
+check "adm: ozone import, forwarders as DNS servers" expect_out 'DNS server "127.0.0.2": stage.test' oz import adm
+check "  config.yaml keeps its comments, without the sections" bash -c "grep -q '^# srv: written by provisioning.' '$T/srv.yaml' && grep -q \"# Certimate's\" '$T/srv.yaml' && ! grep -qE '^(zones|dns|sites):' '$T/srv.yaml'"
+check "  the database is the user's own, 0600" bash -c "[ \"\$(stat -c %a '$T/srv.db')\" = 600 ]"
+check "  a second import has nothing to do" expect_out "nothing to import" oz import srv
 check "srv config validates" oz check srv
 check "adm config validates" oz check adm
-# Each starts empty with the default local admin endpoint, gets its file,
-# and moves its admin endpoint to its own address: one at a time.
+# Each starts empty with the default local admin endpoint, gets its
+# configuration, and moves its admin endpoint to its own address: one at
+# a time.
 start_agent srv
 srv_pid=$last_pid
 check "srv: apply on a fresh agent" retry 20 oz apply srv
@@ -199,10 +223,11 @@ check "srv answers its own site (UDP)" expect_dns 127.0.0.2 app.stage.test "NOER
 check "srv answers its own site (TCP)" expect_dns 127.0.0.2 app.stage.test "NOERROR 127.0.0.2" tcp
 check "adm answers its own site" expect_dns 127.0.0.4 ui.admin.test "NOERROR 127.0.0.3"
 check "adm forwards stage.test to srv" expect_dns 127.0.0.4 app.stage.test "NOERROR 127.0.0.2"
+check "  and says which DNS server answered" expect_out '"server":"127.0.0.2"' curl -s "http://127.0.0.3:2019/ozone/lookup?name=app.stage.test"
 check "unknown name in srv's zone, through adm: NXDOMAIN" expect_dns 127.0.0.4 nope.stage.test "NXDOMAIN "
 check "unknown name in adm's zone: NXDOMAIN" expect_dns 127.0.0.4 nope.admin.test "NXDOMAIN "
-check "static record wins over its forwarder" expect_dns 127.0.0.4 hermes.private.test "NOERROR 192.0.2.10"
-check "forwarder down, no fallback: SERVFAIL" expect_dns 127.0.0.4 x.private.test "SERVFAIL "
+check "static record wins over its DNS server" expect_dns 127.0.0.4 hermes.private.test "NOERROR 192.0.2.10"
+check "DNS server down, no fallback: SERVFAIL" expect_dns 127.0.0.4 x.private.test "SERVFAIL "
 check "nowhere to forward: REFUSED" expect_dns 127.0.0.4 example.org "REFUSED "
 check "adm serves DNS on its DNS address only" expect_dns 127.0.0.3 ui.admin.test "NOANSWER ConnectionRefusedError" tcp
 
@@ -218,47 +243,134 @@ step "status"
 check "srv: only the dead upstream" expect_out "1 problem(s)" oz status srv
 check "  which is down.stage.test" expect_out "FAIL down.stage.test: upstream 127.0.0.1:9001 unreachable" oz status srv
 check "  certificate read from the agent" expect_out "ok   app.stage.test: certificate srv valid until $(cert_day srv)" oz status srv
-check "adm: only the dead private forwarder" expect_out "1 problem(s)" oz status adm
-check "  forwarder to srv reachable" expect_out "ok   forwarder stage.test 127.0.0.2:53 reachable" oz status adm
+check "adm: only the dead private DNS server" expect_out "1 problem(s)" oz status adm
+check "  the DNS server srv is reachable" expect_out "ok   server 127.0.0.2 127.0.0.2:53 reachable" oz status adm
 
 step "a change on srv"
 check "new.stage.test doesn't exist yet, through adm" expect_dns 127.0.0.4 new.stage.test "NXDOMAIN "
-write_srv new.stage.test
-check "status sees the file isn't applied" expect_out "isn't applied (run ozone apply)" oz status srv
+check "a site written into the database" sql srv "INSERT INTO sites (name, upstream, certificate) VALUES ('new.stage.test', 'http://127.0.0.1:9000', 'srv')"
+check "status sees it isn't applied" expect_out "isn't applied (run ozone apply)" oz status srv
 check "apply" expect_out "applied" oz apply srv
 # Forwarded answers aren't cached: no wait, even right after a NXDOMAIN.
 check "the new name resolves through adm at once" expect_dns 127.0.0.4 new.stage.test "NOERROR 127.0.0.2"
 check "the new site is served" https new.stage.test 127.0.0.2 "hello from upstream" srv
 
-step "web UI"
-# As an operator would: an account, the UI on srv, a site added with a
-# certificate picked from the list, another one left on plain HTTP.
-check "ozone passwd writes the account" bash -c "echo 'staging password 1' | '$OZONE' passwd --user admin --password-file '$T/ui.passwd'"
-"$OZONE" ui --listen 127.0.0.2:2080 --config "$T/srv.yaml" --managed "$T/srv.managed.yaml" \
-	--password-file "$T/ui.passwd" >>"$T/ui.log" 2>&1 &
+step "web UI on srv"
+# As an operator would, through the API the app uses: the account set up
+# on first run, a site added with a certificate picked from the list,
+# another left on plain HTTP. The build must carry the app itself, too.
+"$OZONE" ui --listen 127.0.0.2:2080 --config "$T/srv.yaml" >>"$T/ui-srv.log" 2>&1 &
 pids+=($!)
-UI=http://127.0.0.2:2080
-uicurl() { curl -s --max-time 30 -b "$T/jar" -c "$T/jar" "$@"; }
-csrf() { uicurl "$UI/sites" | sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' | head -n 1; }
-check "the UI asks for a login" retry 20 expect_http "$UI/sites" "303 $UI/login"
-check "a wrong password is refused" expect_http "$UI/login" "401" -d user=admin -d "password=not the password"
-check "log in" expect_http "$UI/login" "303 $UI/" -c "$T/jar" -d user=admin -d "password=staging password 1"
-check "the certificate is offered with what it covers" expect_out '<option value="srv">srv: *.stage.test, *.admin.test' uicurl "$UI/sites/edit"
+"$OZONE" ui --listen 127.0.0.3:2080 --config "$T/adm.yaml" >>"$T/ui-adm.log" 2>&1 &
+pids+=($!)
+UI=http://127.0.0.2:2080 AGENT=srv
+on() { # on AGENT: the UI the next calls go to
+	AGENT=$1
+	case $1 in srv) UI=http://127.0.0.2:2080 ;; adm) UI=http://127.0.0.3:2080 ;; esac
+}
+api() { # api METHOD PATH [JSON]: with the session and its CSRF token
+	local csrf
+	csrf=$(cat "$T/csrf-$AGENT" 2>/dev/null || true)
+	curl -s --max-time 30 -b "$T/jar-$AGENT" -c "$T/jar-$AGENT" -X "$1" -H "X-CSRF-Token: $csrf" \
+		${3:+-H 'Content-Type: application/json' --data "$3"} -w '\n%{http_code}' "$UI$2"
+}
+session() { # session ENDPOINT USER PASSWORD: log in (or set up), keep the CSRF token
+	curl -s -c "$T/jar-$AGENT" -H 'Content-Type: application/json' \
+		--data "{\"user\":\"$2\",\"password\":\"$3\"}" "$UI/api/$1" | json csrf >"$T/csrf-$AGENT"
+}
+sum_srv=$(sha256sum "$T/srv.yaml")
+check "the app is built into the binary" retry 20 expect_http "$UI/sites/new" '<div id="root"></div>'
+check "first run: the UI says it has no account" expect_out '"needs_setup":true' api GET /api/session
+check "  logging in says to run ozone passwd" expect_out "There is no account yet: run ozone passwd on the agent." \
+	curl -s -H 'Content-Type: application/json' --data '{"user":"admin","password":"staging password 1"}' "$UI/api/login"
+check "  the web can't set it" expect_out "404" api POST /api/setup '{"user":"evil","password":"another password"}'
+check "  a short password is refused by ozone passwd" expect_out "at least 12 characters" \
+	bash -c "echo short | '$OZONE' passwd --user admin --config '$T/srv.yaml'"
+check "  ozone passwd sets it" bash -c "echo 'staging password 1' | '$OZONE' passwd --user admin --config '$T/srv.yaml'"
+check "  the UI knows" expect_out '"needs_setup":false' api GET /api/session
+check "the API wants a session" expect_out '"error":"not logged in"' curl -s "$UI/api/sites"
+check "a wrong password is refused" expect_out "401" curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{"user":"admin","password":"nope"}' "$UI/api/login"
+check "log in" session login admin "staging password 1"
+check "the certificate is offered with what it covers" expect_out '"names":["*.stage.test","*.admin.test"]' api GET '/api/certificates?for=added.stage.test'
+check "  and says it covers the name" expect_out '"covers":true' api GET '/api/certificates?for=added.stage.test'
+check "  certificates are read-only" expect_out "404" api DELETE /api/certificates/srv
 check "a certificate that doesn't cover the name is refused" expect_out "covers *.stage.test, *.admin.test, not added.example.org" \
-	uicurl "$UI/sites/save" -d "csrf=$(csrf)" -d name=added.example.org -d upstream=http://127.0.0.1:9000 -d certificate=srv
-check "add a site with HTTPS on" expect_http "$UI/sites/save" "303 $UI/sites" -b "$T/jar" \
-	-d "csrf=$(csrf)" -d name=added.stage.test -d upstream=http://127.0.0.1:9000 -d certificate=srv
-check "add a site on plain HTTP" expect_http "$UI/sites/save" "303 $UI/sites" -b "$T/jar" \
-	-d "csrf=$(csrf)" -d name=plain.stage.test -d upstream=http://127.0.0.1:9000
+	api POST /api/sites '{"name":"added.example.org","upstream":"http://127.0.0.1:9000","certificate":"srv"}'
+check "a request without the CSRF token is refused" expect_out "403" curl -s -o /dev/null -w '%{http_code}' -b "$T/jar-srv" -X DELETE "$UI/api/sites/app.stage.test"
+check "add a site with HTTPS on" expect_out '"https":true' \
+	api POST /api/sites '{"name":"added.stage.test","upstream":"http://127.0.0.1:9000","certificate":"srv"}'
+check "  twice is a conflict" expect_out "409" \
+	api POST /api/sites '{"name":"added.stage.test","upstream":"http://127.0.0.1:9000"}'
+check "add a site on plain HTTP" expect_out '"https":false' \
+	api POST /api/sites '{"name":"plain.stage.test","upstream":"http://127.0.0.1:9000"}'
 check "  served over HTTPS with the picked certificate" https added.stage.test 127.0.0.2 "hello from upstream" srv
 check "  its name resolves through adm at once" expect_dns 127.0.0.4 added.stage.test "NOERROR 127.0.0.2"
 check "  the plain site is served over HTTP, not redirected" expect_http "http://127.0.0.2/" "hello from upstream" -H "Host: plain.stage.test"
-check "  written to managed.yaml, config.yaml untouched" bash -c "grep -q added.stage.test '$T/srv.managed.yaml' && ! grep -q added.stage.test '$T/srv.yaml'"
-check "  the locked sites can't be removed" expect_out "locked in config.yaml" \
-	uicurl -L "$UI/sites/delete" -d "csrf=$(csrf)" -d name=app.stage.test
-check "  status agrees with what runs" expect_out "1 problem(s)" oz status srv
-check "remove the plain site" expect_http "$UI/sites/delete" "303 $UI/sites" -b "$T/jar" -d "csrf=$(csrf)" -d name=plain.stage.test
+check "  config.yaml untouched" bash -c "[ \"\$(sha256sum '$T/srv.yaml')\" = '$sum_srv' ]"
+check "  an imported site can be edited" expect_out '"short_name":true' \
+	api PUT /api/sites/down.stage.test '{"name":"down.stage.test","upstream":"http://127.0.0.1:9001","certificate":"srv","short_name":true}'
+check "  ozone check agrees with the database the UI wrote" expect_out "6 site(s)" oz check srv
+check "  the UI's lookup asks the agent's resolver" expect_out '"values":["127.0.0.2"]' api GET '/api/dns/lookup?name=added.stage.test&type=A'
+check "  the overview answers from the last checks" expect_out '"problems":1' api GET '/api/overview?fresh=1'
+check "  the configuration view says where each value is from" expect_out '"group":"Sites","key":"added.stage.test","value":"http://127.0.0.1:9000 · HTTPS with srv","origin":"database"' api GET /api/config
+check "remove the plain site" expect_out "204" api DELETE /api/sites/plain.stage.test
 check "  gone from DNS" expect_dns 127.0.0.2 plain.stage.test "NXDOMAIN "
+
+step "web UI on adm: DNS servers"
+on adm
+check "adm's account from its console" bash -c "echo 'staging password 2' | '$OZONE' passwd --user admin --config '$T/adm.yaml'"
+check "  log in" retry 20 session login admin "staging password 2"
+check "the imported record is in a group for its domain" expect_out '"groups":[{"id":1,"name":"private.test","records":[{"id":1,"name":"hermes.private.test","type":"A","value":"192.0.2.10"}]}]' api GET /api/dns
+no_kind() { ! api GET /api/dns | grep -q '"kind"'; }
+check "  zones have no kind" no_kind
+check "the imported DNS servers are listed" expect_out '"name":"127.0.0.1:5399","upstreams":[{"proto":"udp","addr":"127.0.0.1:5399","server_name":""}],"names":["private.test"]' api GET /api/dns
+srv_id=$(api GET /api/dns | head -1 | python3 -c 'import json, sys; print([s["id"] for s in json.load(sys.stdin)["servers"] if s["name"] == "127.0.0.2"][0])')
+check "rename srv's server, down.stage.test excepted" expect_out '"except":["down.stage.test"]' \
+	api PUT "/api/dns/servers/$srv_id" '{"name":"srv","upstreams":[{"proto":"udp","addr":"127.0.0.2"}],"names":["stage.test"],"except":["down.stage.test"],"no_fallback":true}'
+check "  an excepted name with no other server: REFUSED" expect_dns 127.0.0.4 down.stage.test "REFUSED "
+check "add a server for all of test, over TCP" expect_out '"name":"all of test"' \
+	api POST /api/dns/servers '{"name":"all of test","upstreams":[{"proto":"tcp","addr":"127.0.0.2"}],"names":["test"]}'
+check "  the excepted name goes to the next most specific server" expect_dns 127.0.0.4 down.stage.test "NOERROR 127.0.0.2"
+check "    which answered it" expect_out '"server":"all of test"' curl -s "http://127.0.0.3:2019/ozone/lookup?name=down.stage.test"
+check "  the others still go to srv" expect_out '"server":"srv"' curl -s "http://127.0.0.3:2019/ozone/lookup?name=app.stage.test"
+check "  and the query log says so" expect_out '"server":"all of test"' api GET /api/logs
+check "a server whose answers must not be 127.0.0.0/8" expect_out '"reject":["127.0.0.0/8"]' \
+	api POST /api/dns/servers '{"name":"guard","upstreams":[{"addr":"127.0.0.2"}],"names":["trap.stage.test"],"reject":["127.0.0.0/8"]}'
+guard_id=$(api GET /api/dns | head -1 | python3 -c 'import json, sys; print([s["id"] for s in json.load(sys.stdin)["servers"] if s["name"] == "guard"][0])')
+check "  its rejected answer is a failure: SERVFAIL" expect_dns 127.0.0.4 trap.stage.test "SERVFAIL "
+check "  asked directly, it says the answer is rejected" expect_out '"rejected":true' api GET "/api/dns/lookup?name=trap.stage.test&server=$guard_id"
+check "  an unknown server id is a 404" expect_out "404" api GET "/api/dns/lookup?name=trap.stage.test&server=999"
+check "  removed, the name resolves through srv again" expect_out "204" api DELETE "/api/dns/servers/$guard_id"
+check "    at once" expect_dns 127.0.0.4 trap.stage.test "NOERROR 127.0.0.2"
+check "a group of records" expect_out '"name":"Lab","records":[]' api POST /api/dns/groups '{"name":"Lab"}'
+lab_id=$(api GET /api/dns | head -1 | python3 -c 'import json, sys; print([g["id"] for g in json.load(sys.stdin)["groups"] if g["name"] == "Lab"][0])')
+check "  a record in it, inside the authoritative sites zone" expect_out '"group_id":'"$lab_id" \
+	api POST /api/dns/records '{"name":"nas.admin.test","type":"A","value":"192.0.2.99","group_id":'"$lab_id"'}'
+check "    answered" expect_dns 127.0.0.4 nas.admin.test "NOERROR 192.0.2.99"
+check "    other names of the zone still NXDOMAIN" expect_dns 127.0.0.4 other.admin.test "NXDOMAIN "
+check "  a record without a group is refused" expect_out "group_id is required" \
+	api POST /api/dns/records '{"name":"x.admin.test","type":"A","value":"192.0.2.98"}'
+check "  a record on a site's name is refused" expect_out "is the name of site ui.admin.test" \
+	api POST /api/dns/records '{"name":"ui.admin.test","type":"A","value":"192.0.2.98","group_id":'"$lab_id"'}'
+check "  a site on a record's name is refused" expect_out "is the name of site nas.admin.test" \
+	api POST /api/sites '{"name":"nas.admin.test","upstream":"http://127.0.0.1:9000"}'
+check "  removed, with its records" expect_out "204" api DELETE "/api/dns/groups/$lab_id"
+check "    gone from DNS" expect_dns 127.0.0.4 nas.admin.test "NXDOMAIN "
+check "a sites zone naming sites can't be removed" expect_out "409" api DELETE /api/dns/zones/admin.test
+# Override: a record for one name of a domain a DNS server answers.
+check "a group of overrides" expect_out '"name":"Stage overrides"' api POST /api/dns/groups '{"name":"Stage overrides"}'
+ov_id=$(api GET /api/dns | head -1 | python3 -c 'import json, sys; print([g["id"] for g in json.load(sys.stdin)["groups"] if g["name"] == "Stage overrides"][0])')
+check "  a record overriding one name of stage.test" expect_out '"name":"pinned.stage.test"' \
+	api POST /api/dns/records '{"name":"pinned.stage.test","type":"A","value":"192.0.2.77","group_id":'"$ov_id"'}'
+check "    answered by adm itself" expect_dns 127.0.0.4 pinned.stage.test "NOERROR 192.0.2.77"
+check "    the domain's other names still go to srv" expect_dns 127.0.0.4 app.stage.test "NOERROR 127.0.0.2"
+check "      by its DNS server" expect_out '"server":"srv"' curl -s "http://127.0.0.3:2019/ozone/lookup?name=app.stage.test"
+check "  the configuration view files it in its group" expect_out '"key":"pinned.stage.test","value":"A 192.0.2.77 · Stage overrides"' api GET /api/config
+check "a zone" expect_out '"suffix":"lab.test","mode":"explicit","names":[]' api POST /api/dns/zones '{"suffix":"lab.test","mode":"explicit"}'
+check "DNS settings that nobody could query are refused" expect_out "nobody could query it" api PUT /api/dns/settings '{"enabled":true,"listen":["127.0.0.4"],"allow":[]}'
+check "  and nothing changed" expect_dns 127.0.0.4 pinned.stage.test "NOERROR 192.0.2.77"
+check "ozone check agrees with adm's database" expect_out "2 zone(s), 1 site(s), 1 certificate(s), DNS on 127.0.0.4, 3 DNS server(s), 2 record(s)" oz check adm
+on srv
 
 step "DNS during reloads"
 python3 - >"$T/load" <<'EOF' &
@@ -280,8 +392,12 @@ print(sent, lost)
 EOF
 load=$!
 for i in 1 2 3 4 5 6; do
-	if [ $((i % 2)) -eq 1 ]; then write_srv; else write_srv new.stage.test; fi
-	oz apply srv >/dev/null || true
+	# Each change through the UI is a reload.
+	if [ $((i % 2)) -eq 1 ]; then
+		api DELETE /api/sites/new.stage.test >/dev/null
+	else
+		api POST /api/sites '{"name":"new.stage.test","upstream":"http://127.0.0.1:9000","certificate":"srv"}' >/dev/null
+	fi
 	sleep 0.5
 done
 wait "$load"
@@ -303,9 +419,16 @@ start_agent srv
 check "srv back on its saved config" retry 20 expect_dns 127.0.0.2 app.stage.test "NOERROR 127.0.0.2"
 check "apply after restart is a no-op" expect_out "already running" oz apply srv
 
+step "password recovery"
+check "ozone passwd sets srv's account from the shell" bash -c "echo 'recovered password 1' | '$OZONE' passwd --user admin --config '$T/srv.yaml'"
+check "  the UI's sessions end" retry 10 expect_out '"error":"not logged in"' api GET /api/sites
+check "  the old password is refused" expect_out "401" curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{"user":"admin","password":"staging password 1"}' "$UI/api/login"
+check "  the new one logs in" session login admin "recovered password 1"
+check "the web can't change it" expect_out "404" api POST /api/password '{"current":"recovered password 1","next":"changed password 1"}'
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 if [ "$fail" -gt 0 ]; then
-	for a in srv adm; do
+	for a in srv adm ui-srv ui-adm; do
 		echo "--- $a log (tail)"
 		tail -8 "$T/$a.log"
 	done

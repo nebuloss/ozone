@@ -105,34 +105,53 @@ func TestBuildZones(t *testing.T) {
 	}
 }
 
-func TestBuildForwarders(t *testing.T) {
-	fs, err := buildForwarders([]Forwarder{
-		{Suffix: "corp.", Upstreams: []Upstream{{Addr: "10.1.0.1"}}},
-		{Suffix: "lab.corp.", Upstreams: []Upstream{{Addr: "10.1.0.2"}}, NoFallback: true},
+func TestBuildServers(t *testing.T) {
+	ss, err := buildServers([]Server{
+		{Name: "default", Upstreams: []Upstream{{Addr: "9.9.9.9"}}},
+		{Name: "corp", Names: []string{"corp."}, Upstreams: []Upstream{{Addr: "10.1.0.1"}}},
+		{Name: "lab", Names: []string{"Lab.Corp"}, Upstreams: []Upstream{{Addr: "10.1.0.2"}}, NoFallback: true, Reject: []string{"192.168.1.0/24", "10.9.9.9"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := fs.find("host.lab.corp.")
-	if f == nil || f.suffix != "lab.corp." || f.fallback {
-		t.Errorf("longest suffix not chosen: %+v", f)
+	if len(ss.defaults) != 1 || ss.defaults[0].name != "default" || len(ss.named) != 2 {
+		t.Fatalf("servers: %+v", ss)
 	}
-	f = fs.find("host.corp.")
-	if f == nil || f.suffix != "corp." || !f.fallback {
-		t.Errorf("forwarder for host.corp.: %+v", f)
+	s := ss.find("host.lab.corp.")
+	if s == nil || s.name != "lab" || s.fallback || len(s.reject) != 2 || s.reject[1].String() != "10.9.9.9/32" {
+		t.Errorf("longest name not chosen: %+v", s)
 	}
-	if fs.find("example.") != nil {
-		t.Error("unexpected forwarder for example.")
+	if s = ss.find("host.corp."); s == nil || s.name != "corp" || !s.fallback {
+		t.Errorf("server for host.corp.: %+v", s)
+	}
+	if ss.find("example.") != nil {
+		t.Error("unexpected server for example.")
 	}
 
-	for _, bad := range [][]Forwarder{
-		{{Suffix: "a.", Upstreams: nil}},
-		{{Suffix: "a.", Upstreams: []Upstream{{Addr: "1.1.1.1"}}}, {Suffix: "A", Upstreams: []Upstream{{Addr: "1.1.1.1"}}}},
-		{{Suffix: "a.", Upstreams: []Upstream{{Proto: "doh", Addr: "1.1.1.1"}}}},
+	for _, bad := range [][]Server{
+		{{Name: "", Upstreams: []Upstream{{Addr: "1.1.1.1"}}}},
+		{{Name: "a", Upstreams: nil}},
+		{{Name: "a", Upstreams: []Upstream{{Addr: "1.1.1.1"}}}, {Name: "a", Upstreams: []Upstream{{Addr: "1.1.1.1"}}}},
+		{{Name: "a", Names: []string{"x."}, Upstreams: []Upstream{{Addr: "1.1.1.1"}}}, {Name: "b", Names: []string{"X"}, Upstreams: []Upstream{{Addr: "1.1.1.1"}}}},
+		{{Name: "a", Upstreams: []Upstream{{Proto: "doh", Addr: "1.1.1.1"}}}},
+		{{Name: "a", Reject: []string{"lan"}, Upstreams: []Upstream{{Addr: "1.1.1.1"}}}},
 	} {
-		if _, err := buildForwarders(bad); err == nil {
-			t.Errorf("buildForwarders(%+v) accepted", bad)
+		if _, err := buildServers(bad); err == nil {
+			t.Errorf("buildServers(%+v) accepted", bad)
 		}
+	}
+}
+
+func TestLegacyServers(t *testing.T) {
+	ss, err := buildServers(legacyServers(
+		[]Forwarder{{Suffix: "corp.", Upstreams: []Upstream{{Addr: "10.1.0.1"}}, NoFallback: true}},
+		[]Upstream{{Addr: "9.9.9.9"}, {Addr: "1.1.1.1"}},
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ss.defaults) != 1 || len(ss.defaults[0].upstreams) != 2 || ss.find("x.corp.") == nil || ss.find("x.corp.").fallback {
+		t.Fatalf("legacy servers: %+v", ss)
 	}
 }
 

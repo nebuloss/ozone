@@ -24,6 +24,9 @@
           "listen": [
             "10.0.60.2:80"
           ],
+          "logs": {
+            "default_logger_name": "ozone"
+          },
           "routes": [
             {
               "handle": [
@@ -69,6 +72,9 @@
               "wrapper": "tls"
             }
           ],
+          "logs": {
+            "default_logger_name": "ozone"
+          },
           "routes": [
             {
               "handle": [
@@ -182,6 +188,26 @@
             ]
           }
         ]
+      }
+    }
+  },
+  "logging": {
+    "logs": {
+      "default": {
+        "exclude": [
+          "http.log.access.ozone"
+        ]
+      },
+      "ozone_access": {
+        "encoder": {
+          "format": "json"
+        },
+        "include": [
+          "http.log.access.ozone"
+        ],
+        "writer": {
+          "output": "ozone"
+        }
       }
     }
   }

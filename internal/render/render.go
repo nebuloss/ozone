@@ -1,10 +1,11 @@
 // Package render turns an agent's configuration into its Caddy JSON
 // config: the http app (sites, websockets, short-name redirects), the tls
 // app (each named certificate, chosen per site by SNI), zonedns and
-// certwatch.
+// certwatch, and the logging that feeds HTTP access logs to
+// caddy/accesslog.
 //
-// The output is deterministic: the same file always renders to the same
-// bytes.
+// The output is deterministic: the same configuration always renders to
+// the same bytes.
 package render
 
 import (
@@ -50,7 +51,35 @@ func Agent(c *agentcfg.Config) ([]byte, error) {
 		"admin": obj{"listen": c.AdminListen, "origins": []string{c.AdminListen}, "config": obj{"persist": true}},
 		"apps":  apps,
 	}
+	if apps["http"] != nil {
+		cfg["logging"] = logging()
+	}
 	return json.MarshalIndent(cfg, "", "  ")
+}
+
+// accessLogger is the logger every server's access log is emitted by:
+// http.log.access.<name>.
+const accessLogger = "ozone"
+
+// logging sends the access log (accessLogger) to caddy/accesslog's
+// writer, for the web UI's live view, and only there.
+//
+// "default" is spelled out only to exclude the access log from it, so
+// requests don't flood the journal. Caddy (v2.11 logging.go) provisions a
+// user-defined default log like its built-in one: no writer means stderr,
+// no encoder means the same production encoder (console on a terminal,
+// JSON otherwise), no level means INFO. Caddy's own logs and the DNS query
+// log therefore still reach stderr as before.
+func logging() obj {
+	name := "http.log.access." + accessLogger
+	return obj{"logs": obj{
+		"ozone_access": obj{
+			"writer":  obj{"output": "ozone"},
+			"encoder": obj{"format": "json"},
+			"include": []string{name},
+		},
+		"default": obj{"exclude": []string{name}},
+	}}
 }
 
 // tag is the Caddy certificate tag of a named certificate.
@@ -92,6 +121,7 @@ func httpApp(c *agentcfg.Config, certs []*agentcfg.Certificate, sites []*agentcf
 			"listen":          []string{net.JoinHostPort(c.Address, "80")},
 			"routes":          httpRoutes,
 			"automatic_https": obj{"disable": true},
+			"logs":            obj{"default_logger_name": accessLogger},
 		}
 	}
 	if len(httpsRoutes) > 0 {
@@ -110,20 +140,25 @@ func httpApp(c *agentcfg.Config, certs []*agentcfg.Certificate, sites []*agentcf
 			"routes":                  httpsRoutes,
 			"automatic_https":         obj{"disable": true},
 			"tls_connection_policies": policies,
+			"logs":                    obj{"default_logger_name": accessLogger},
 		}
 		if len(c.ProxyProtocol) > 0 {
-			allow := make([]string, len(c.ProxyProtocol))
-			for i, p := range c.ProxyProtocol {
-				allow[i] = agentcfg.Prefix(p)
-			}
 			https["listener_wrappers"] = []obj{
-				{"wrapper": "proxy_protocol", "timeout": "5s", "allow": allow, "fallback_policy": "REJECT"},
+				{"wrapper": "proxy_protocol", "timeout": "5s", "allow": prefixes(c.ProxyProtocol), "fallback_policy": "REJECT"},
 				{"wrapper": "tls"},
 			}
 		}
 		servers["https"] = https
 	}
 	return obj{"servers": servers}
+}
+
+func prefixes(in []string) []string {
+	out := make([]string, len(in))
+	for i, p := range in {
+		out[i] = agentcfg.Prefix(p)
+	}
+	return out
 }
 
 func redirect(hosts []string, location string) obj {
@@ -190,6 +225,8 @@ func dnsApp(c *agentcfg.Config) obj {
 		hp := net.JoinHostPort(l, "53")
 		listen = append(listen, "udp/"+hp, "tcp/"+hp)
 	}
+	// Sites and records zones alike: zonedns answers the names it owns in
+	// both, and the mode decides for the others.
 	var zones []obj
 	for _, z := range c.Zones {
 		if z.DNS != agentcfg.DNSNone {
@@ -198,31 +235,40 @@ func dnsApp(c *agentcfg.Config) obj {
 	}
 	sort.Slice(zones, func(i, j int) bool { return zones[i]["name"].(string) < zones[j]["name"].(string) })
 
-	allow := make([]string, len(d.Allow))
-	for i, s := range d.Allow {
-		allow[i] = agentcfg.Prefix(s)
-	}
-	app := obj{"listen": listen, "allow": allow, "zones": zones}
+	app := obj{"listen": listen, "allow": prefixes(d.Allow), "zones": zones}
 	if ip := netip.MustParseAddr(c.Address); ip.Is4() {
 		app["answer_ipv4"] = ip.String()
 	} else {
 		app["answer_ipv6"] = ip.String()
 	}
 
-	if len(d.Forwarders) > 0 {
-		fwd := make([]obj, len(d.Forwarders))
-		for i, f := range d.Forwarders {
-			fwd[i] = obj{"suffix": f.Suffix, "upstreams": upstreams(f.Upstreams), "no_fallback": f.NoFallback}
+	// In position order: the defaults are tried in it.
+	if len(d.Servers) > 0 {
+		servers := append([]agentcfg.Server(nil), d.Servers...)
+		sort.SliceStable(servers, func(i, j int) bool { return servers[i].Position < servers[j].Position })
+		var out []obj
+		for _, s := range servers {
+			o := obj{"name": s.Name, "upstreams": upstreams(s.Upstreams)}
+			if len(s.Names) > 0 {
+				o["names"] = s.Names
+			}
+			if len(s.Except) > 0 {
+				o["except"] = s.Except
+			}
+			if len(s.Reject) > 0 {
+				o["reject"] = prefixes(s.Reject)
+			}
+			if s.NoFallback {
+				o["no_fallback"] = true
+			}
+			out = append(out, o)
 		}
-		sort.SliceStable(fwd, func(i, j int) bool { return fwd[i]["suffix"].(string) < fwd[j]["suffix"].(string) })
-		app["forwarders"] = fwd
+		app["servers"] = out
 	}
-	if len(d.Upstreams) > 0 {
-		app["default_upstreams"] = upstreams(d.Upstreams)
-	}
-	if len(d.Records) > 0 {
-		recs := make([]obj, len(d.Records))
-		for i, r := range d.Records {
+	// Static records, each in a records zone (rendered as a zone above).
+	if len(c.Records) > 0 {
+		recs := make([]obj, len(c.Records))
+		for i, r := range c.Records {
 			recs[i] = obj{"name": r.Name, "type": r.Type, "value": r.Value}
 		}
 		app["records"] = recs

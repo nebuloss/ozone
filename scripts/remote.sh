@@ -23,5 +23,10 @@ if [ "$#" -eq 0 ]; then
 		'go build ./... && go vet ./... && go test -race ./...'
 fi
 
+# .git is not synced, so the version is worked out here, where the history
+# is, and handed to make (VERSION ?= in the Makefile takes it from the
+# environment).
+version=$(git -C "$repo_root" describe --tags --always --dirty 2>/dev/null || echo dev)
+
 # shellcheck disable=SC2029
-ssh "$REMOTE_HOST" "cd $REMOTE_DIR && $*"
+ssh "$REMOTE_HOST" "cd $REMOTE_DIR && export VERSION=$version && $*"

@@ -1,6 +1,9 @@
 # adm-agent (ADMIN): the infrastructure UIs, and the resolver of ADMIN and
 # VPN clients. Its queries to the lower agents leave through its peer on the
 # Management VPN (10.0.40.2), limited to port 53 on them by a UniFi rule.
+#
+# Provisioning writes this file; `ozone import` then moves its zones, dns
+# and sites into the database, where the web UI edits them.
 name: adm
 address: 10.0.0.4
 zones:
@@ -21,7 +24,8 @@ dns:
     # Zeetim's office LAN isn't reachable through the tunnel: use the public address.
     - {name: hermes.insia.net, type: A, value: 51.159.88.242}
 certificates:
-  # Certimate's files, bind-mounted read-only from pve /rpool/certs/admin.
+  # Certimate's files, bind-mounted read-only from pve /rpool/certs/admin
+  # (provisioning owns the mount; the web UI shows them, read-only).
   - {name: admin, cert: /certs/admin/fullchain.pem, key: /certs/admin/privkey.pem}
 sites:
   - {name: pve.admin.patapouf.club, upstream: "https://10.0.0.2:8006", certificate: admin, tls_insecure_upstream: true}

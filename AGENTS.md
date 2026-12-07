@@ -18,7 +18,8 @@ there.
 ```sh
 scripts/remote.sh                                   # gofmt -l, build, vet, test -race
 scripts/remote.sh go test -race ./caddy/zonedns/... # any command in the remote tree
-scripts/remote.sh make build                       # dist/ozone
+scripts/remote.sh make build                       # dist/ozone, the web UI built in
+scripts/remote.sh make typecheck                   # tsc over web/
 scripts/remote.sh make dist-all                    # release archives + checksums
 ```
 
@@ -29,6 +30,15 @@ scripts/remote.sh make dist-all                    # release archives + checksum
   agents. Nothing built on dev-build or here is deployed by hand.
 - **Make targets** (`verify`, `build`, `dist-all`) are what CI calls.
   `make` isn't installed on this machine; run them through `remote.sh`.
+- **The web UI** is TypeScript (React, Tailwind 4, Vite) in `web/`.
+  `make web` installs its dependencies from `web/package-lock.json` (only
+  when the lockfile changed) and builds it into `internal/ui/webdist/`,
+  which `go:embed` puts in the binary; `make build` and `make dist-all` do
+  it first. Without it, Go still builds and the UI answers "not built".
+  Node runs on dev-build (and here, for `npm run typecheck`); the built
+  files are never committed. To work on it with hot reload, run
+  `npm run dev` in `web/` against an `ozone ui` on 127.0.0.1:2080 (or set
+  `OZONE_UI`).
 - **Reproducible builds:** keep `-trimpath -buildvcs=false -buildid=` and
   the fixed tar metadata in the Makefile; CI fails if two builds of the
   same source differ.
@@ -50,18 +60,22 @@ scripts/remote.sh make dist-all                    # release archives + checksum
 
 | Path | What |
 |---|---|
-| `cmd/ozone` | the agent: Caddy with our modules, plus `check`, `apply`, `status`, `ui`, `passwd` |
-| `caddy/zonedns` | Caddy app: DNS for the agent's sites, suffix forwarders, ACL, cache |
+| `cmd/ozone` | the agent: Caddy with our modules, plus `check`, `apply`, `status`, `import`, `ui`, `passwd` |
+| `caddy/zonedns` | Caddy app: DNS for the agent's sites, DNS servers (names, except, reject, defaults), ACL, cache |
+| `caddy/accesslog` | the last 5000 HTTP requests and DNS queries in memory, for the UI's live log |
 | `caddy/certwatch` | Caddy app: reload on certificate file changes |
 | `caddy/agentapi` | `/ozone/*` checks on the local admin endpoint (used by `ozone status`) |
-| `internal/agentcfg` | `config.yaml` (locked) merged with `managed.yaml` (the UI's): types, strict parsing, validation |
+| `internal/agentcfg` | the configuration: `config.yaml` (strict parsing) merged with the database into one `Config`, validation, the legacy sections `ozone import` moves (and strips from the file, comments kept) |
+| `internal/store` | the SQLite database (`modernc.org/sqlite`): embedded numbered migrations, zones, DNS settings, DNS servers, records, sites, the UI's account; writers `Open`, readers `OpenReadOnly` (`mode=ro`) |
 | `internal/render` | the configuration to Caddy JSON (golden files in `testdata/`, `go test ./internal/render -update` to rewrite) |
-| `internal/agentcmd` | the check, apply and status commands |
-| `internal/ui` | the web UI: sites, certificates, status; server-rendered, no JavaScript |
+| `internal/agentcmd` | the check, apply, status and import commands |
+| `internal/ui` | the web UI's server: JSON API under `/api` (session cookie + CSRF header), each change a database transaction validated and applied before commit, status cache, serves `webdist/` |
+| `internal/live` | the UI's live notices (server-sent events per topic) |
+| `web/` | the web UI: TypeScript, React, Tailwind; built by `make web` |
 | `internal/version` | build version string |
-| `deploy/agents/` | example `config.yaml` for each of the five agents (also the golden tests' input) |
+| `deploy/agents/` | example `config.yaml` for each of the five agents, as provisioning writes it before `ozone import` (also the golden tests' input) |
 | `deploy/ozone.service` | systemd unit: `run --resume`, then `apply` |
-| `deploy/ozone-ui.service` | systemd unit of the web UI (skipped until `ozone passwd`) |
+| `deploy/ozone-ui.service` | systemd unit of the web UI (user ozone, writes the database in the shared `/var/lib/ozone`) |
 | `scripts/install.sh` | install a release (`--systemd` for the unit and `/etc/ozone`) |
 | `scripts/staging.sh` | two agents in a private network namespace; run it before a release |
 | `.github/workflows/` | CI on push (verify, staging, reproducibility), release on a `v*` tag |
@@ -73,8 +87,11 @@ scripts/remote.sh make dist-all                    # release archives + checksum
 - **Tests:** every package has tests, run with `-race`. `zonedns` must be
   tested against real DNS packets and a real Caddy instance
   in the integration tests (PLAN.md, "Tests").
+- **Database schema:** a change is a new `internal/store/migrations/NNN_*.sql`
+  (NNN the next number); a released migration is never edited. Readers
+  (`check`, `apply`, `status`, often root) never write or migrate.
 - **Secrets:** never commit secrets, network-specific data or keys. A real
-  `config.yaml` or `managed.yaml` stays out of git; `.gitignore` and
+  `config.yaml` stays out of git; `.gitignore` and
   `scripts/rsync-excludes` cover it.
 - **Deployment:** the deployed network is described in the home
   infrastructure docs (`~/misc/pve/docs/`). Changes on the live network

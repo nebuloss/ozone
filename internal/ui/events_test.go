@@ -1,0 +1,134 @@
+package ui
+
+import (
+	"bufio"
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nebuloss/ozone/internal/agentcmd"
+)
+
+func TestConfigView(t *testing.T) {
+	f := newFixture(t)
+	f.login()
+	var v configViewJSON
+	if code, body := f.do("GET", "/api/config", nil, &v); code != http.StatusOK {
+		t.Fatalf("%d %s", code, body)
+	}
+	origin := map[string]string{}
+	groups := map[string]bool{}
+	for _, s := range v.Settings {
+		origin[s.Group+"/"+s.Key] = s.Origin + "=" + s.Value
+		groups[s.Group] = true
+	}
+	for key, want := range map[string]string{
+		"Agent/name":                  "file=dev",
+		"Agent/admin_listen":          "default=localhost:2019",
+		"Agent/database":              "file=" + f.db.Path(),
+		"Agent/proxy_protocol":        "default=",
+		"Zones/dev.example.org":       "database=authoritative",
+		"DNS/enabled":                 "database=on",
+		"DNS/listen":                  "default=10.0.50.1",
+		"DNS/allow":                   "database=10.0.50.0/24",
+		"DNS servers/Example":         "database=10.0.10.1 · for example.com · no fallback",
+		"Records/hermes.example.net":  "database=A 192.0.2.10 · Example overrides",
+		"Web UI/ui.name":              "file=proxy.dev.example.org",
+		"Certificates/dev":            "file=",
+		"Sites/first.dev.example.org": "database=http://10.0.50.9:80 · HTTPS with dev",
+		"Sites/proxy.dev.example.org": "file=http://127.0.0.1:2080 · HTTPS with dev",
+	} {
+		if got := origin[key]; got != want && !(strings.HasSuffix(want, "=") && strings.HasPrefix(got, want)) {
+			t.Errorf("%s: %q, want %q", key, got, want)
+		}
+	}
+	for _, g := range []string{"Agent", "Zones", "DNS", "DNS servers", "Records", "Web UI", "Certificates", "Sites"} {
+		if !groups[g] {
+			t.Errorf("group %s missing", g)
+		}
+	}
+	if v.Path != f.config || v.Database != f.db.Path() || v.Error != "" {
+		t.Fatalf("path %q, database %q, error %q", v.Path, v.Database, v.Error)
+	}
+}
+
+func TestLogsTailAndAfter(t *testing.T) {
+	f := newFixture(t)
+	f.login()
+	for i := uint64(1); i <= 700; i++ {
+		f.log = append(f.log, agentcmd.LogEntry{Seq: i, Kind: "http", Host: "a.dev.example.org"})
+	}
+	var p agentcmd.LogPage
+	f.do("GET", "/api/logs", nil, &p)
+	if len(p.Entries) != logTail || p.Entries[0].Seq != 201 || p.Last != 700 {
+		t.Fatalf("tail: %d entries from %d, last %d", len(p.Entries), p.Entries[0].Seq, p.Last)
+	}
+	f.do("GET", "/api/logs?after=698", nil, &p)
+	if len(p.Entries) != 2 || p.Entries[0].Seq != 699 {
+		t.Fatalf("after: %+v", p.Entries)
+	}
+	if code, _ := f.do("GET", "/api/logs?after=x", nil, nil); code != http.StatusBadRequest {
+		t.Fatalf("bad after: %d", code)
+	}
+}
+
+func TestEventsTellAChange(t *testing.T) {
+	f := newFixture(t)
+	f.login()
+	ctx, cancel := context.WithCancel(context.Background())
+	go f.srv.Run(ctx)
+
+	req, _ := http.NewRequestWithContext(ctx, "GET", f.ts.URL+"/api/events?topics=sites,bogus", nil)
+	resp, err := f.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("content type %q", ct)
+	}
+	lines := make(chan string, 64)
+	go func() {
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	if code, body := f.do("POST", "/api/sites", newSite("new.dev.example.org", "http://10.0.50.7:80", ""), nil); code/100 != 2 {
+		t.Fatalf("add: %d %s", code, body)
+	}
+	deadline := time.After(5 * time.Second)
+	for got := false; !got; {
+		select {
+		case l, ok := <-lines:
+			if !ok {
+				t.Fatal("stream ended")
+			}
+			got = l == "event: sites"
+		case <-deadline:
+			t.Fatal("no notice for the change")
+		}
+	}
+	// Stopping the UI ends the stream, so the tab reconnects to the next one.
+	cancel()
+	for {
+		select {
+		case _, ok := <-lines:
+			if !ok {
+				return
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("stream outlived the UI")
+		}
+	}
+}
+
+func TestEventsNeedASession(t *testing.T) {
+	f := newFixture(t)
+	if code, _ := f.do("GET", "/api/events?topics=sites", nil, nil); code != http.StatusUnauthorized {
+		t.Fatalf("%d", code)
+	}
+}

@@ -24,6 +24,9 @@
           "listen": [
             "10.0.0.4:80"
           ],
+          "logs": {
+            "default_logger_name": "ozone"
+          },
           "routes": [
             {
               "handle": [
@@ -56,6 +59,9 @@
           "listen": [
             "10.0.0.4:443"
           ],
+          "logs": {
+            "default_logger_name": "ozone"
+          },
           "routes": [
             {
               "handle": [
@@ -165,65 +171,6 @@
         "10.0.40.0/24"
       ],
       "answer_ipv4": "10.0.0.4",
-      "default_upstreams": [
-        {
-          "addr": "1.1.1.1:853",
-          "proto": "tls",
-          "server_name": "cloudflare-dns.com"
-        },
-        {
-          "addr": "9.9.9.9:853",
-          "proto": "tls",
-          "server_name": "dns.quad9.net"
-        }
-      ],
-      "forwarders": [
-        {
-          "no_fallback": true,
-          "suffix": "dev.patapouf.club",
-          "upstreams": [
-            {
-              "addr": "10.0.50.1"
-            }
-          ]
-        },
-        {
-          "no_fallback": true,
-          "suffix": "dmz.patapouf.club",
-          "upstreams": [
-            {
-              "addr": "10.0.60.5"
-            }
-          ]
-        },
-        {
-          "no_fallback": true,
-          "suffix": "insia.net",
-          "upstreams": [
-            {
-              "addr": "192.168.200.19"
-            }
-          ]
-        },
-        {
-          "no_fallback": false,
-          "suffix": "patapouf.club",
-          "upstreams": [
-            {
-              "addr": "10.0.10.1"
-            }
-          ]
-        },
-        {
-          "no_fallback": true,
-          "suffix": "zeetim.com",
-          "upstreams": [
-            {
-              "addr": "192.168.200.19"
-            }
-          ]
-        }
-      ],
       "listen": [
         "udp/10.0.0.9:53",
         "tcp/10.0.0.9:53"
@@ -235,12 +182,106 @@
           "value": "51.159.88.242"
         }
       ],
+      "servers": [
+        {
+          "name": "cloudflare-dns.com",
+          "upstreams": [
+            {
+              "addr": "1.1.1.1:853",
+              "proto": "tls",
+              "server_name": "cloudflare-dns.com"
+            }
+          ]
+        },
+        {
+          "name": "dns.quad9.net",
+          "upstreams": [
+            {
+              "addr": "9.9.9.9:853",
+              "proto": "tls",
+              "server_name": "dns.quad9.net"
+            }
+          ]
+        },
+        {
+          "name": "10.0.60.5",
+          "names": [
+            "dmz.patapouf.club"
+          ],
+          "no_fallback": true,
+          "upstreams": [
+            {
+              "addr": "10.0.60.5",
+              "proto": "udp"
+            }
+          ]
+        },
+        {
+          "name": "10.0.50.1",
+          "names": [
+            "dev.patapouf.club"
+          ],
+          "no_fallback": true,
+          "upstreams": [
+            {
+              "addr": "10.0.50.1",
+              "proto": "udp"
+            }
+          ]
+        },
+        {
+          "name": "10.0.10.1",
+          "names": [
+            "patapouf.club"
+          ],
+          "upstreams": [
+            {
+              "addr": "10.0.10.1",
+              "proto": "udp"
+            }
+          ]
+        },
+        {
+          "name": "192.168.200.19",
+          "names": [
+            "zeetim.com",
+            "insia.net"
+          ],
+          "no_fallback": true,
+          "upstreams": [
+            {
+              "addr": "192.168.200.19",
+              "proto": "udp"
+            }
+          ]
+        }
+      ],
       "zones": [
         {
           "mode": "authoritative",
           "name": "admin.patapouf.club"
         }
       ]
+    }
+  },
+  "logging": {
+    "logs": {
+      "default": {
+        "exclude": [
+          "http.log.access.ozone"
+        ]
+      },
+      "ozone_access": {
+        "encoder": {
+          "format": "json"
+        },
+        "include": [
+          "http.log.access.ozone"
+        ],
+        "writer": {
+          "output": "ozone"
+        }
+      }
     }
   }
 }

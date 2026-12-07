@@ -3,10 +3,18 @@
 // so checking an agent needs no other port or firewall rule:
 //
 //	GET /ozone/stats                     zonedns counters
+//	GET /ozone/runtime                   the agent process: uptime, memory,
+//	                                     the resolver's counters and cache,
+//	                                     the request log's fill
 //	GET /ozone/lookup?name=N&type=A      resolve N through the agent's DNS
+//	GET /ozone/lookup?name=N&type=A&server=S
+//	                                     ask DNS server S (by name) directly
 //	GET /ozone/dial?addr=HOST:PORT       can the agent open TCP to an upstream
 //	GET /ozone/certificate?sni=NAME&addr=IP:443
 //	                                     the certificate the agent serves for NAME
+//	GET /ozone/logs?after=SEQ&limit=N&wait=DURATION
+//	                                     recent HTTP requests and DNS queries
+//	                                     (caddy/accesslog), long-polled
 package agentapi
 
 import (
@@ -17,12 +25,15 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
 	"codeberg.org/miekg/dns"
 	"github.com/caddyserver/caddy/v2"
 
+	"github.com/nebuloss/ozone/caddy/accesslog"
 	"github.com/nebuloss/ozone/caddy/zonedns"
 )
 
@@ -47,9 +58,11 @@ func (API) CaddyModule() caddy.ModuleInfo {
 func (API) Routes() []caddy.AdminRoute {
 	return []caddy.AdminRoute{
 		{Pattern: "/ozone/stats", Handler: get(stats)},
+		{Pattern: "/ozone/runtime", Handler: get(runtimeStats)},
 		{Pattern: "/ozone/lookup", Handler: get(lookup)},
 		{Pattern: "/ozone/dial", Handler: get(dial)},
 		{Pattern: "/ozone/certificate", Handler: get(certificate)},
+		{Pattern: "/ozone/logs", Handler: get(logs)},
 	}
 }
 
@@ -89,6 +102,46 @@ func stats(*http.Request) (any, error) {
 	return app.Stats(), nil
 }
 
+// started is when the agent process loaded this module: its start, near
+// enough.
+var started = time.Now()
+
+// Runtime is /ozone/runtime: the agent process, for the UI's diagnostics.
+type Runtime struct {
+	Started    time.Time       `json:"started"`
+	GoVersion  string          `json:"go_version"`
+	Goroutines int             `json:"goroutines"`
+	HeapBytes  uint64          `json:"heap_bytes"`
+	SysBytes   uint64          `json:"sys_bytes"`
+	GCRuns     uint32          `json:"gc_runs"`
+	DNS        *RuntimeDNS     `json:"dns"` // nil when the agent serves no DNS
+	Log        accesslog.Stats `json:"log"`
+}
+
+// RuntimeDNS is the resolver's side of Runtime.
+type RuntimeDNS struct {
+	zonedns.Snapshot
+	CacheEntries int `json:"cache_entries"`
+}
+
+func runtimeStats(*http.Request) (any, error) {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	out := Runtime{
+		Started:    started,
+		GoVersion:  runtime.Version(),
+		Goroutines: runtime.NumGoroutine(),
+		HeapBytes:  m.HeapAlloc,
+		SysBytes:   m.Sys,
+		GCRuns:     m.NumGC,
+		Log:        accesslog.Snapshot(),
+	}
+	if app, err := dnsApp(); err == nil {
+		out.DNS = &RuntimeDNS{Snapshot: app.Stats(), CacheEntries: app.CacheEntries()}
+	}
+	return out, nil
+}
+
 func lookup(r *http.Request) (any, error) {
 	name := r.URL.Query().Get("name")
 	if name == "" {
@@ -108,6 +161,13 @@ func lookup(r *http.Request) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
+	if server := r.URL.Query().Get("server"); server != "" {
+		ans, err := app.LookupServer(ctx, server, name, qtype)
+		if errors.Is(err, zonedns.ErrUnknownServer) {
+			return nil, caddy.APIError{HTTPStatus: http.StatusNotFound, Err: err}
+		}
+		return ans, err
+	}
 	return app.Lookup(ctx, name, qtype)
 }
 
@@ -184,6 +244,45 @@ func certificate(r *http.Request) (any, error) {
 		NotAfter: leaf.NotAfter,
 		Covers:   leaf.VerifyHostname(sni) == nil,
 	}, nil
+}
+
+// Limits of /ozone/logs.
+const (
+	logsLimit    = 500
+	logsMaxLimit = 2000
+	logsMaxWait  = 30 * time.Second
+)
+
+// logs returns the live log entries after Seq after (default 0), at most
+// limit (default 500, at most 2000). With wait (a Go duration, at most
+// 30s) and nothing new, it holds the request until an entry arrives.
+func logs(r *http.Request) (any, error) {
+	q := r.URL.Query()
+	var after uint64
+	if v := q.Get("after"); v != "" {
+		n, err := strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			return nil, badRequest("after must be a sequence number")
+		}
+		after = n
+	}
+	limit := logsLimit
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return nil, badRequest("limit must be a positive number")
+		}
+		limit = min(n, logsMaxLimit)
+	}
+	var wait time.Duration
+	if v := q.Get("wait"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 0 {
+			return nil, badRequest("wait must be a duration such as 25s")
+		}
+		wait = min(d, logsMaxWait)
+	}
+	return accesslog.Since(r.Context(), after, limit, wait), nil
 }
 
 // Interface guards.

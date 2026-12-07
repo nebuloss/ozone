@@ -23,6 +23,7 @@ type cache struct {
 type cacheEntry struct {
 	key     string
 	msg     *dns.Msg
+	server  string // the DNS server that answered
 	stored  time.Time
 	expires time.Time
 }
@@ -51,21 +52,27 @@ func cacheKey(q dns.RR, do bool) string {
 // get returns a copy of the cached answer with TTLs reduced by the time
 // spent in the cache.
 func (c *cache) get(key string) *dns.Msg {
+	m, _ := c.lookup(key)
+	return m
+}
+
+// lookup is get, with the name of the server that gave the answer.
+func (c *cache) lookup(key string) (*dns.Msg, string) {
 	if c == nil {
-		return nil
+		return nil, ""
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	el, ok := c.items[key]
 	if !ok {
-		return nil
+		return nil, ""
 	}
 	e := el.Value.(*cacheEntry)
 	now := c.now()
 	if !now.Before(e.expires) {
 		c.ll.Remove(el)
 		delete(c.items, key)
-		return nil
+		return nil, ""
 	}
 	c.ll.MoveToFront(el)
 	m := cloneMsg(e.msg)
@@ -76,12 +83,15 @@ func (c *cache) get(key string) *dns.Msg {
 			h.TTL -= min(h.TTL, elapsed)
 		}
 	}
-	return m
+	return m, e.server
 }
 
 // put stores an answer if it is cacheable: NOERROR or NXDOMAIN, not
 // truncated, with a positive TTL (for negative answers, the SOA's minimum).
-func (c *cache) put(key string, m *dns.Msg) {
+func (c *cache) put(key string, m *dns.Msg) { c.store(key, m, "") }
+
+// store is put, remembering which server answered.
+func (c *cache) store(key string, m *dns.Msg, server string) {
 	if c == nil || m.Truncated {
 		return
 	}
@@ -100,7 +110,7 @@ func (c *cache) put(key string, m *dns.Msg) {
 		c.ll.Remove(el)
 		delete(c.items, key)
 	}
-	el := c.ll.PushFront(&cacheEntry{key: key, msg: cloneMsg(m), stored: now, expires: now.Add(d)})
+	el := c.ll.PushFront(&cacheEntry{key: key, msg: cloneMsg(m), server: server, stored: now, expires: now.Add(d)})
 	c.items[key] = el
 	for c.ll.Len() > c.size {
 		last := c.ll.Back()

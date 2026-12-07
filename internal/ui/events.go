@@ -1,0 +1,227 @@
+package ui
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/nebuloss/ozone/internal/agentcmd"
+	"github.com/nebuloss/ozone/internal/live"
+)
+
+/*
+ * The live side of the UI: one event stream per tab saying what changed
+ * (claudication's design), the agent's request log behind it, and a watch
+ * on config.yaml and the database so a change made elsewhere shows too.
+ */
+
+const (
+	streamKeepalive = 15 * time.Second
+	// A stream ends after this long and the tab reconnects, so the session
+	// is checked again: a stream outliving its session would leak notices.
+	streamLife = 30 * time.Minute
+	// How long one read of the agent's log waits for something new.
+	logWait = 25 * time.Second
+	// How much of the log a tab is shown when it opens.
+	logTail = 500
+	// How often config.yaml and the database are looked at.
+	filePoll = 2 * time.Second
+)
+
+// Run keeps the live side going until ctx ends: the hub, the log follower
+// and the file watch. Closing the hub ends every stream, so a stopping UI
+// doesn't wait on its open tabs, and they reconnect to the next one.
+func (s *Server) Run(ctx context.Context) {
+	go s.followLogs(ctx)
+	go s.watchFiles(ctx)
+	go s.keepChecking(ctx)
+	s.hub.Run(ctx.Done())
+}
+
+// events is the stream: GET /api/events?topics=sites,checks.
+func (s *Server) events(w http.ResponseWriter, r *http.Request, _ *session) {
+	var topics []live.Topic
+	for _, t := range strings.Split(r.URL.Query().Get("topics"), ",") {
+		if t != "" && s.hub.Known(live.Topic(t)) {
+			topics = append(topics, live.Topic(t))
+		}
+	}
+	sub := s.hub.Subscribe(topics)
+	defer s.hub.Unsubscribe(sub)
+
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprint(w, "retry: 1000\n\n")
+	if rc.Flush() != nil {
+		return
+	}
+	keepalive := time.NewTicker(streamKeepalive)
+	defer keepalive.Stop()
+	life := time.NewTimer(streamLife)
+	defer life.Stop()
+	for {
+		var err error
+		select {
+		case <-r.Context().Done():
+			return
+		case <-life.C:
+			return
+		case <-keepalive.C:
+			_, err = fmt.Fprint(w, ": keepalive\n\n")
+		case n, ok := <-sub.C:
+			if !ok {
+				return
+			}
+			if n.Resync {
+				_, err = fmt.Fprintf(w, "id: %d\nevent: resync\ndata: {}\n\n", n.Seq)
+			} else {
+				_, err = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: {\"v\":%d}\n\n", n.Seq, n.Topic, n.Version)
+			}
+		}
+		if err != nil || rc.Flush() != nil {
+			return
+		}
+	}
+}
+
+// followLogs waits on the agent's log while a tab shows it, and says so
+// when something arrives. One read at a time, whatever the number of tabs.
+func (s *Server) followLogs(ctx context.Context) {
+	if s.cfg.Logs == nil {
+		return
+	}
+	var last uint64
+	boot := ""
+	for ctx.Err() == nil {
+		if !s.hub.Watched(live.Logs) {
+			if !sleep(ctx, time.Second) {
+				return
+			}
+			continue
+		}
+		_, _, c, err := s.stored(ctx)
+		if err != nil {
+			sleep(ctx, 5*time.Second)
+			continue
+		}
+		rctx, cancel := context.WithTimeout(ctx, logWait+10*time.Second)
+		p, err := s.cfg.Logs(rctx, c, last, 1, logWait)
+		cancel()
+		if err != nil {
+			sleep(ctx, 2*time.Second)
+			continue
+		}
+		if p.Boot != boot || p.Last != last {
+			s.hub.Changed(live.Logs)
+		}
+		boot, last = p.Boot, p.Last
+	}
+}
+
+// watchFiles notices config.yaml or the database changing from anywhere
+// else: an edit by hand, `ozone import`, `ozone passwd` (which ends every
+// session). The UI's own changes are seen too, which costs a notice.
+func (s *Server) watchFiles(ctx context.Context) {
+	stamp := func(paths ...string) string {
+		var b strings.Builder
+		for _, p := range paths {
+			if st, err := os.Stat(p); err == nil {
+				fmt.Fprintf(&b, "%d:%d;", st.ModTime().UnixNano(), st.Size())
+			} else {
+				b.WriteString("-;")
+			}
+		}
+		return b.String()
+	}
+	db := s.cfg.Store.Path()
+	file, data := stamp(s.cfg.ConfigPath), stamp(db, db+"-wal")
+	for sleep(ctx, filePoll) {
+		f, d := stamp(s.cfg.ConfigPath), stamp(db, db+"-wal")
+		if f == file && d == data {
+			continue
+		}
+		if d != data {
+			s.accountChanged(ctx)
+		}
+		file, data = f, d
+		s.hub.Changed(live.Config, live.Sites, live.Certificates)
+		s.checks.invalidate()
+	}
+}
+
+// keepChecking runs the checks again whenever the report is stale and a
+// tab shows it, so an open overview follows the agent without anyone asking.
+func (s *Server) keepChecking(ctx context.Context) {
+	for sleep(ctx, checkMaxAge) {
+		if s.hub.Watched(live.Checks) {
+			_, _, _ = s.checks.get(ctx, false)
+		}
+	}
+}
+
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// logs is GET /api/logs: the newest entries (tail, default 500), or with
+// after=N those after N, oldest first.
+func (s *Server) logs(w http.ResponseWriter, r *http.Request, _ *session) {
+	if s.cfg.Logs == nil {
+		writeError(w, http.StatusNotImplemented, "this agent keeps no log")
+		return
+	}
+	_, _, c, ok := s.load(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	limit := 1000
+	var after uint64
+	if v := q.Get("after"); v != "" {
+		n, err := strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "after must be a number")
+			return
+		}
+		after = n
+	} else {
+		tail := logTail
+		if v, err := strconv.Atoi(q.Get("tail")); err == nil && v > 0 && v <= 2000 {
+			tail = v
+		}
+		head, err := s.cfg.Logs(r.Context(), c, 0, 1, 0)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, "the agent's log can't be read: "+err.Error())
+			return
+		}
+		if head.Last > uint64(tail) {
+			after = head.Last - uint64(tail)
+		}
+		limit = tail
+	}
+	p, err := s.cfg.Logs(r.Context(), c, after, limit, 0)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "the agent's log can't be read: "+err.Error())
+		return
+	}
+	if p.Entries == nil {
+		p.Entries = []agentcmd.LogEntry{}
+	}
+	writeJSON(w, http.StatusOK, p)
+}

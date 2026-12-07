@@ -9,6 +9,7 @@ import (
 
 	_ "github.com/caddyserver/caddy/v2/modules/standard"
 
+	_ "github.com/nebuloss/ozone/caddy/accesslog"
 	_ "github.com/nebuloss/ozone/caddy/agentapi"
 	_ "github.com/nebuloss/ozone/caddy/certwatch"
 	_ "github.com/nebuloss/ozone/caddy/zonedns"

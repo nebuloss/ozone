@@ -6,4 +6,10 @@
 /ozone
 # A real config.yaml holds the network layout; only the examples are tracked.
 /config.yaml
-/managed.yaml
+# Installed on dev-build from the lockfile (make web-deps); never copied.
+/web/node_modules/
+/web/dist/
+# A real database, the same.
+*.db
+*.db-wal
+*.db-shm

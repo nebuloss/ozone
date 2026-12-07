@@ -1,5 +1,8 @@
 # dmz-adm-agent (DMZ): the DMZ apps' admin UIs, reachable from the VPN. It
 # never asks another zone anything: its DNS only answers adm-agent.
+#
+# Provisioning writes this file; `ozone import` then moves its zones, dns
+# and sites into the database, where the web UI edits them.
 name: dmz-adm
 address: 10.0.60.5
 zones:
@@ -7,7 +10,8 @@ zones:
 dns:
   allow: [10.0.40.2]                       # adm-agent's VPN peer
 certificates:
-  # Certimate's files, bind-mounted read-only from pve /rpool/certs/dmz-admin.
+  # Certimate's files, bind-mounted read-only from pve /rpool/certs/dmz-admin
+  # (provisioning owns the mount; the web UI shows them, read-only).
   - {name: dmz-admin, cert: /certs/dmz-admin/fullchain.pem, key: /certs/dmz-admin/privkey.pem}
 sites:
   - {name: cafard.dmz.patapouf.club, upstream: "http://10.0.60.9:8791", certificate: dmz-admin}

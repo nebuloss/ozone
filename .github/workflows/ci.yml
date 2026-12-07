@@ -21,6 +21,18 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: UI dependencies
+        run: make web-deps
+
+      - name: UI typecheck
+        run: make typecheck
+
       # gofmt, go vet and go test -race, without rewriting anything.
       - name: Verify
         run: make verify
@@ -47,6 +59,8 @@ jobs:
           mkdir /tmp/withgit /tmp/nogit
           tar --exclude=./dist -cf - . | tar -xf - -C /tmp/withgit
           tar --exclude=./dist --exclude=./.git -cf - . | tar -xf - -C /tmp/nogit
+          # Without .git and in another directory, the UI must build to the
+          # same bytes as well: it is inside the binary.
           make -C /tmp/withgit build VERSION="$V" >/dev/null
           make -C /tmp/nogit build VERSION="$V" >/dev/null
           for b in ozone; do

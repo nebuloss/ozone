@@ -1,10 +1,10 @@
 [Unit]
-Description=ozone web UI (sites and certificates of this agent)
+Description=ozone web UI (sites, zones and DNS of this agent)
 Documentation=https://github.com/nebuloss/ozone
 After=ozone.service
 Wants=ozone.service
-# Set the account first: ozone passwd
-ConditionPathExists=/etc/ozone/ui.passwd
+# Its account is set on the console: ozone passwd (never from the web).
+ConditionPathExists=/etc/ozone/config.yaml
 
 [Service]
 User=ozone
@@ -17,7 +17,9 @@ ExecStart=/usr/local/bin/ozone ui
 Restart=on-failure
 RestartSec=2s
 
-# Writes /var/lib/ozone/managed.yaml; reads config.yaml and the certificates.
+# Writes the database, /var/lib/ozone/ozone.db (0600, user ozone), in the
+# state directory it shares with ozone.service: same user, same mode.
+# Reads /etc/ozone/config.yaml (root's, 0644) and the certificates.
 StateDirectory=ozone
 StateDirectoryMode=0700
 NoNewPrivileges=true

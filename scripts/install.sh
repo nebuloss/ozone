@@ -141,16 +141,30 @@ if [ "$WITH_SYSTEMD" -eq 1 ]; then
 		$SUDO tee "$UI_UNIT" >/dev/null
 	$SUDO systemctl daemon-reload
 	$SUDO systemctl enable "$SERVICE.service" "$SERVICE-ui.service" >/dev/null
-	$SUDO install -d -m 0755 /etc/ozone
+	# config.yaml is root's: provisioning writes it, everything reads it.
+	# What the web UI edits is in the database, in the state directory
+	# both units share (the ozone user's, 0700).
+	$SUDO install -d -m 0755 -o root -g root /etc/ozone
+	if $SUDO test -f /etc/ozone/config.yaml; then
+		$SUDO chown root:root /etc/ozone/config.yaml
+		$SUDO chmod 0644 /etc/ozone/config.yaml
+	fi
+	$SUDO install -d -m 0700 -o "$SERVICE_USER" -g "$SERVICE_USER" "$STATE"
+	if $SUDO test -f "$STATE/ozone.db"; then
+		$SUDO chown "$SERVICE_USER:$SERVICE_USER" "$STATE/ozone.db"
+		$SUDO chmod 0600 "$STATE/ozone.db"
+	fi
 	$SUDO systemctl restart "$SERVICE.service"
-	# Skipped by systemd until the account exists (ozone passwd).
+	# Skipped by systemd until config.yaml exists.
 	$SUDO systemctl restart "$SERVICE-ui.service"
 	say "$SERVICE.service and $SERVICE-ui.service enabled and (re)started"
 	if ! $SUDO test -f /etc/ozone/config.yaml; then
 		say "next: write /etc/ozone/config.yaml (examples: https://github.com/$REPO/tree/main/deploy/agents),"
-		say "then: ozone check && ozone apply"
+		say "then: ozone import && ozone apply && systemctl restart $SERVICE-ui"
+	elif $SUDO grep -qE '^(zones|dns|sites|proxy_protocol):' /etc/ozone/config.yaml ||
+		$SUDO test -f /etc/ozone/ui.passwd; then
+		say "next: ozone import && ozone apply && systemctl restart $SERVICE-ui"
+		say "(moves zones, dns, sites and the web UI's account into $STATE/ozone.db)"
 	fi
-	if ! $SUDO test -f /etc/ozone/ui.passwd; then
-		say "web UI: ozone passwd && systemctl restart $SERVICE-ui, then open http://<this address>:2080/"
-	fi
+	say "web UI: ozone passwd (its account, set on this console only), then open http://<this address>:2080/ (or its ui name)"
 fi

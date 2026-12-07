@@ -17,6 +17,7 @@ const (
 	resultRefused   = "refused"   // client not allowed, or nowhere to forward
 	resultLimited   = "ratelimit" // client over its rate limit
 	resultBad       = "formerr"   // malformed or unsupported query
+	resultRejected  = "rejected"  // LookupServer: the answer has an address the server must not give
 )
 
 // stats counts queries by result and upstream failures, in process. It has

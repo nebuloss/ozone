@@ -1,57 +1,109 @@
 package agentcfg
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nebuloss/ozone/internal/store"
 )
 
 var examples = []string{"adm", "dmz-adm", "dmz", "dev", "srv"}
 
-func load(t *testing.T, name string) *Config {
+func seed(t *testing.T, name string) *Config {
 	t.Helper()
-	c, err := Load(Paths{Config: filepath.Join("../../deploy/agents", name+".yaml")})
+	c, err := Seed(filepath.Join("../../deploy/agents", name+".yaml"))
 	if err != nil {
 		t.Fatalf("example %s does not validate:\n%v", name, err)
 	}
 	return c
 }
 
-func TestExamplesParse(t *testing.T) {
+func TestExamplesSeed(t *testing.T) {
 	for _, n := range examples {
-		c := load(t, n)
-		if c.AdminListen != "localhost:2019" || len(c.Certificates) != 1 || !c.Certificates[0].Locked || !c.Sites[0].Locked || !c.Sites[0].HTTPS() {
+		c := seed(t, n)
+		if c.AdminListen != "localhost:2019" || len(c.Certificates) != 1 || !c.Sites[0].HTTPS() || c.Database != store.DefaultPath {
 			t.Errorf("%s: %+v", n, c)
 		}
 	}
-	adm := load(t, "adm")
-	if adm.DNS.Listen[0] != "10.0.0.9" || len(adm.DNS.Forwarders) != 5 {
-		t.Errorf("adm dns: %+v", adm.DNS)
+	adm := seed(t, "adm")
+	var names []string
+	for _, s := range adm.DNS.Servers {
+		names = append(names, s.Name+"="+strings.Join(s.Names, "+"))
 	}
-	if srv := load(t, "srv"); srv.DNS.Listen[0] != "10.0.10.1" {
+	if adm.DNS.Listen[0] != "10.0.0.9" || strings.Join(names, " ") != "cloudflare-dns.com= dns.quad9.net= 10.0.60.5=dmz.patapouf.club 10.0.50.1=dev.patapouf.club 10.0.10.1=patapouf.club 192.168.200.19=zeetim.com+insia.net" {
+		t.Errorf("adm dns: %+v\n%s", adm.DNS, names)
+	}
+	if !adm.DNS.Servers[5].NoFallback || adm.DNS.Servers[4].NoFallback || !adm.DNS.Servers[0].Default() || adm.DNS.Servers[2].Default() {
+		t.Errorf("adm servers: %+v", adm.DNS.Servers)
+	}
+	if srv := seed(t, "srv"); srv.DNS.Listen[0] != "10.0.10.1" {
 		t.Errorf("srv listen defaults to its address: %v", srv.DNS.Listen)
 	}
-	if dmz := load(t, "dmz"); dmz.DNS != nil || dmz.ServesDNS() {
+	if len(adm.Zones) != 1 || len(adm.Records) != 1 || adm.Records[0].Group != "insia.net" || adm.Records[0].Name != "hermes.insia.net" {
+		t.Errorf("adm's record: %+v %+v", adm.Zones, adm.Records)
+	}
+	if dmz := seed(t, "dmz"); dmz.DNS != nil || dmz.ServesDNS() || dmz.ProxyProtocol[0] != "10.0.60.1" {
 		t.Error("dmz agent serves DNS")
 	}
 }
 
-func TestRoundTrip(t *testing.T) {
-	for _, n := range examples {
-		c := load(t, n)
-		out, err := Marshal(c)
-		if err != nil {
-			t.Fatal(err)
+func TestLegacyData(t *testing.T) {
+	f, err := ParseFile([]byte(`name: x
+address: 10.0.0.1
+zones: [{suffix: X.Test.}, {suffix: a.test, dns: none}]
+dns:
+  allow: [10.0.0.0/8]
+  forwarders:
+    - {suffix: b.test, upstreams: [{addr: 10.1.0.1}, {addr: 10.1.0.2}]}
+    - {suffix: c.test, upstreams: [{addr: 10.1.0.1}], no_fallback: true}
+    - {suffix: d.test, upstreams: [{addr: 10.1.0.1}, {addr: 10.1.0.2}]}
+  upstreams:
+    - {proto: tls, addr: "1.1.1.1:853", server_name: cloudflare-dns.com}
+    - {proto: TLS, addr: "1.0.0.1:853", server_name: cloudflare-dns.com}
+    - {addr: 10.1.0.1}
+  records:
+    - {name: R.b.test, type: a, value: 192.0.2.1}
+sites:
+  - {name: www.x.test, upstream: "http://10.0.0.2"}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := f.Legacy.Data()
+	if len(d.Zones) != 2 || d.Zones[0] != (store.Zone{Suffix: "a.test", Mode: "none"}) || d.Zones[1] != (store.Zone{Suffix: "x.test", Mode: "authoritative"}) {
+		t.Errorf("zones: %+v", d.Zones)
+	}
+	var got []string
+	for i, s := range d.Servers {
+		var ups []string
+		for _, u := range s.Upstreams {
+			ups = append(ups, u.Proto+"://"+u.Addr)
 		}
-		again, err := Parse(strings.NewReader(string(out)))
-		if err != nil {
-			t.Fatalf("%s: marshalled file does not parse:\n%v\n%s", n, err, out)
+		if s.Position != i {
+			t.Errorf("server %s at %d", s.Name, s.Position)
 		}
-		out2, _ := Marshal(again)
-		if string(out) != string(out2) {
-			t.Errorf("%s: marshal is not stable", n)
-		}
+		got = append(got, s.Name+"["+strings.Join(s.Names, ",")+"]"+strings.Join(ups, ","))
+	}
+	want := "cloudflare-dns.com[]tls://1.1.1.1:853,tls://1.0.0.1:853 " +
+		"10.1.0.1[]udp://10.1.0.1 " +
+		"10.1.0.1 (2)[b.test,d.test]udp://10.1.0.1,udp://10.1.0.2 " +
+		"10.1.0.1 (3)[c.test]udp://10.1.0.1"
+	if strings.Join(got, " ") != want {
+		t.Errorf("servers:\n%s\nwant\n%s", strings.Join(got, " "), want)
+	}
+	if !d.Servers[3].NoFallback || d.Servers[2].NoFallback {
+		t.Errorf("no_fallback: %+v", d.Servers)
+	}
+	// r.b.test goes in a group for its parent domain.
+	if len(d.Groups) != 1 || d.Groups[0].Name != "b.test" || d.Records[0] != (store.Record{GroupID: d.Groups[0].ID, Name: "r.b.test", Type: "A", Value: "192.0.2.1"}) || !d.DNS.Enabled || d.Sites[0].Name != "www.x.test" {
+		t.Errorf("data: %+v", d)
+	}
+	if strings.Join(f.Legacy.Sections(), ",") != "zones,dns,sites" {
+		t.Errorf("sections: %v", f.Legacy.Sections())
 	}
 }
 
@@ -73,7 +125,7 @@ func TestZoneOf(t *testing.T) {
 
 func mutate(t *testing.T, example string, f func(c *Config)) error {
 	t.Helper()
-	c := load(t, example)
+	c := seed(t, example)
 	f(c)
 	c.normalize()
 	return c.Validate()
@@ -91,16 +143,15 @@ func TestValidationErrors(t *testing.T) {
 		{"bad certificate name", "srv", func(c *Config) { c.Certificates[0].Name = "a b" }, "name must be"},
 		{"duplicate certificate", "srv", func(c *Config) {
 			c.Certificates = append(c.Certificates, &Certificate{Name: "home", Cert: "/x/c.pem", Key: "/x/k.pem"})
-		}, "already exists"},
+		}, "certificate home: listed twice"},
 		{"unknown certificate", "srv", func(c *Config) { c.Sites[0].Certificate = "nope" }, `unknown certificate "nope"`},
 		{"no zones", "srv", func(c *Config) { c.Zones = nil }, "no zones"},
 		{"duplicate zone", "srv", func(c *Config) { c.Zones = append(c.Zones, Zone{Suffix: "Patapouf.Club."}) }, "listed twice"},
-		{"bad dns mode", "srv", func(c *Config) { c.Zones[0].DNS = "open" }, `dns "open"`},
-		{"dns zone without dns section", "dmz", func(c *Config) { c.Zones[0].DNS = DNSExplicit }, "no dns section"},
+		{"bad dns mode", "srv", func(c *Config) { c.Zones[0].DNS = "open" }, `mode "open"`},
 		{"site outside the zones", "dev", func(c *Config) { c.Sites[0].Name = "vault.patapouf.club" }, "not under any of this agent's zones"},
 		{"duplicate site", "srv", func(c *Config) {
 			c.Sites = append(c.Sites, &Site{Name: "VAULT.patapouf.club", Upstream: "http://10.0.10.8"})
-		}, "already exists (maybe locked in config.yaml)"},
+		}, "site vault.patapouf.club: listed twice"},
 		{"wildcard site", "srv", func(c *Config) { c.Sites[0].Name = "*.patapouf.club" }, "is not a host name"},
 		{"bad scheme", "dev", func(c *Config) { c.Sites[0].Upstream = "ftp://10.0.50.7" }, "scheme must be http or https"},
 		{"upstream path", "dev", func(c *Config) { c.Sites[0].Upstream = "http://10.0.50.7/app" }, "only scheme, host and port"},
@@ -108,17 +159,36 @@ func TestValidationErrors(t *testing.T) {
 		{"insecure on http", "dev", func(c *Config) { c.Sites[0].TLSInsecureUpstream = true }, "needs an https upstream"},
 		{"bad websocket", "dmz", func(c *Config) { c.Sites[1].WebsocketUpstream = "ws://x" }, "websocket_upstream"},
 		{"bad proxy_protocol", "dmz", func(c *Config) { c.ProxyProtocol = []string{"haproxy"} }, "proxy_protocol"},
-		{"bad listen", "adm", func(c *Config) { c.DNS.Listen = []string{"adm"} }, "dns.listen"},
+		{"bad listen", "adm", func(c *Config) { c.DNS.Listen = []string{"adm"} }, "dns listen"},
 		{"empty allow", "srv", func(c *Config) { c.DNS.Allow = nil }, "nobody could query it"},
 		{"bad allow", "srv", func(c *Config) { c.DNS.Allow = []string{"lan"} }, `"lan" is not an address or CIDR`},
-		{"forwarder inside own zone", "dev", func(c *Config) {
-			c.DNS.Forwarders = append(c.DNS.Forwarders, Forwarder{Suffix: "x.dev.patapouf.club", Upstreams: []Upstream{{Addr: "10.0.0.1"}}})
+		{"server inside own zone", "dev", func(c *Config) {
+			c.DNS.Servers = append(c.DNS.Servers, Server{Name: "x", Names: []string{"x.dev.patapouf.club"}, Upstreams: []Upstream{{Addr: "10.0.0.1"}}})
 		}, "inside this agent's authoritative zone"},
-		{"duplicate forwarder", "dev", func(c *Config) { c.DNS.Forwarders = append(c.DNS.Forwarders, c.DNS.Forwarders[0]) }, "listed twice"},
-		{"forwarder without upstreams", "dev", func(c *Config) { c.DNS.Forwarders[0].Upstreams = nil }, "no upstreams"},
-		{"bad proto", "srv", func(c *Config) { c.DNS.Upstreams[0].Proto = "doh" }, `proto "doh"`},
-		{"record type", "srv", func(c *Config) { c.DNS.Records = []Record{{Name: "gw.patapouf.club", Type: "TXT", Value: "x"}} }, `type "TXT"`},
-		{"record value", "srv", func(c *Config) { c.DNS.Records = []Record{{Name: "gw.patapouf.club", Type: "A", Value: "2001:db8::1"}} }, "is not an A value"},
+		{"duplicate server", "dev", func(c *Config) {
+			x := c.DNS.Servers[0]
+			x.Names = nil
+			c.DNS.Servers = append(c.DNS.Servers, x)
+		}, "listed twice"},
+		{"server without name", "dev", func(c *Config) { c.DNS.Servers[0].Name = "" }, "has no name"},
+		{"name in two servers", "dev", func(c *Config) {
+			c.DNS.Servers = append(c.DNS.Servers, Server{Name: "other", Names: []string{"zeetim.com"}, Upstreams: []Upstream{{Addr: "10.0.0.1"}}, Position: 99})
+		}, "zeetim.com is DNS server 192.168.200.19's too"},
+		{"server without upstreams", "dev", func(c *Config) { c.DNS.Servers[0].Upstreams = nil }, "no upstreams"},
+		{"bad proto", "srv", func(c *Config) { c.DNS.Servers[0].Upstreams[0].Proto = "doh" }, `proto "doh"`},
+		{"tls to an IP without server_name", "srv", func(c *Config) { c.DNS.Servers[0].Upstreams[0].ServerName = "" }, "server_name is required"},
+		{"bad server name", "dev", func(c *Config) { c.DNS.Servers[2].Names = []string{"a..b"} }, "is not a domain name"},
+		{"except outside names", "dev", func(c *Config) { c.DNS.Servers[3].Except = []string{"example.org"} }, "except example.org is not under any of its names"},
+		{"bad reject", "dev", func(c *Config) { c.DNS.Servers[3].Reject = []string{"lan"} }, `reject "lan"`},
+		{"record type", "dev", func(c *Config) { c.Records[0].Type = "TXT" }, `type "TXT"`},
+		{"record value", "dev", func(c *Config) { c.Records[0].Value = "2001:db8::1" }, "is not an A value"},
+		{"record with a site's name", "dev", func(c *Config) {
+			c.Records = append(c.Records, Record{Name: "Forgejo.dev.patapouf.club", Type: "A", Value: "192.0.2.1"})
+		}, "record forgejo.dev.patapouf.club: forgejo.dev.patapouf.club is the name of site forgejo.dev.patapouf.club"},
+		{"record with the UI site's name", "dev", func(c *Config) {
+			c.Records = append(c.Records, Record{Name: "proxy.dev.patapouf.club", Type: "CNAME", Value: "x.example.org"})
+		}, "is the name of site proxy.dev.patapouf.club"},
+		{"record name", "dev", func(c *Config) { c.Records[0].Name = "a..b" }, `record "a..b": not a name`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -127,6 +197,73 @@ func TestValidationErrors(t *testing.T) {
 				t.Errorf("error %v, want it to contain %q", err, tt.want)
 			}
 		})
+	}
+	// Valid: except under a name, reject as CIDR or address, zones'
+	// DNS modes with DNS off.
+	if err := mutate(t, "dev", func(c *Config) {
+		c.DNS.Servers[3].Except = []string{"hermes.insia.net"}
+		c.DNS.Servers[3].Reject = []string{"192.168.1.0/24", "10.9.9.9"}
+	}); err != nil {
+		t.Errorf("valid servers refused: %v", err)
+	}
+	// Records under any name but a site's: in a sites zone, under a
+	// server's names, anywhere, wildcards included.
+	if err := mutate(t, "dev", func(c *Config) {
+		c.Records = append(c.Records,
+			Record{Name: "nas.dev.patapouf.club", Type: "A", Value: "10.0.50.30"},
+			Record{Name: "*.lab.dev.patapouf.club", Type: "A", Value: "10.0.50.31"},
+			Record{Name: "www.zeetim.com", Type: "CNAME", Value: "hermes.insia.net"},
+			Record{Name: "localhost.lan", Type: "AAAA", Value: "::1"})
+	}); err != nil {
+		t.Errorf("records refused: %v", err)
+	}
+	if err := mutate(t, "dev", func(c *Config) { c.DNS = nil }); err != nil {
+		t.Errorf("DNS off with an authoritative zone refused: %v", err)
+	}
+}
+
+// Legacy records are filed in one group per parent domain.
+func TestLegacyRecordGroups(t *testing.T) {
+	f, err := ParseFile([]byte(`name: x
+address: 10.0.0.1
+zones: [{suffix: dev.test}]
+dns:
+  allow: [10.0.0.0/8]
+  records:
+    - {name: hermes.insia.net, type: A, value: 192.0.2.1}
+    - {name: www.insia.net, type: A, value: 192.0.2.2}
+    - {name: deep.hermes.insia.net, type: A, value: 192.0.2.3}
+    - {name: nas.dev.test, type: A, value: 10.0.0.5}
+    - {name: "*.lab.example.org", type: A, value: 10.0.0.8}
+    - {name: localhost.lan, type: A, value: 127.0.0.1}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := f.Legacy.Data()
+	names := map[int64]string{}
+	var groups []string
+	for _, g := range d.Groups {
+		names[g.ID] = g.Name
+		groups = append(groups, g.Name)
+	}
+	if strings.Join(groups, " ") != "dev.test hermes.insia.net insia.net lab.example.org localhost.lan" || len(d.Zones) != 1 {
+		t.Errorf("groups: %v, zones %+v", groups, d.Zones)
+	}
+	var got []string
+	for _, r := range d.Records {
+		got = append(got, r.Name+"@"+names[r.GroupID])
+	}
+	want := "hermes.insia.net@insia.net www.insia.net@insia.net deep.hermes.insia.net@hermes.insia.net nas.dev.test@dev.test *.lab.example.org@lab.example.org localhost.lan@localhost.lan"
+	if strings.Join(got, " ") != want {
+		t.Errorf("records:\n%s\nwant\n%s", strings.Join(got, " "), want)
+	}
+	if err := Merge(f, d).Validate(); err != nil {
+		t.Errorf("imported records don't validate: %v", err)
+	}
+	// Imported twice, the same data.
+	if !SameData(d, f.Legacy.Data()) {
+		t.Error("import isn't stable")
 	}
 }
 
@@ -137,13 +274,16 @@ func TestAllErrorsReported(t *testing.T) {
 	}
 }
 
-func TestParseStrict(t *testing.T) {
-	_, err := Parse(strings.NewReader("name: x\naddress: 10.0.0.1\nadress: typo\nzones: [{suffix: x.test}]\n"))
+func TestParseFileStrict(t *testing.T) {
+	_, err := ParseFile([]byte("name: x\naddress: 10.0.0.1\nadress: typo\n"))
 	if err == nil || !strings.Contains(err.Error(), "adress") {
 		t.Errorf("typo not caught: %v", err)
 	}
-	if _, err := Parse(strings.NewReader("")); err == nil {
+	if _, err := ParseFile(nil); err == nil {
 		t.Error("empty file accepted")
+	}
+	if _, err := ParseFile([]byte("name: x\ncertificates: [{name: a, cert: /a, key: /b, locked: true}]\n")); err == nil {
+		t.Error("locked accepted")
 	}
 }
 
@@ -155,82 +295,94 @@ func TestPrefix(t *testing.T) {
 	}
 }
 
-func TestLockedAndManaged(t *testing.T) {
+// agent writes config.yaml and opens the database next to it.
+func agent(t *testing.T, file string) (string, *store.Store) {
+	t.Helper()
 	dir := t.TempDir()
-	managed := filepath.Join(dir, "managed.yaml")
-	p := Paths{Config: "../../deploy/agents/srv.yaml", Managed: managed}
-
-	// No managed file yet: only the locked entries.
-	c, err := Load(p)
-	if err != nil || len(c.Sites) != 1 {
-		t.Fatalf("without managed.yaml: %v %d", err, len(c.Sites))
-	}
-
-	m := &Managed{
-		Certificates: []*Certificate{{Name: "imported", Cert: "/etc/ssl/imported/fullchain.pem", Key: "/etc/ssl/imported/privkey.pem"}},
-		Sites: []*Site{
-			{Name: "wiki.patapouf.club", Upstream: "http://10.0.10.20:3000", Certificate: "imported"},
-			{Name: "plain.patapouf.club", Upstream: "http://10.0.10.21"},
-			{Name: "photos.patapouf.club", Upstream: "http://10.0.10.22", Certificate: "home"}, // a locked certificate
-		},
-	}
-	data, _ := Marshal(m)
-	if err := os.WriteFile(managed, data, 0o600); err != nil {
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte(file), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	c, err = Load(p)
+	s, err := store.Open(context.Background(), filepath.Join(dir, "ozone.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.Sites) != 4 || len(c.Certificates) != 2 {
-		t.Fatalf("merged: %d sites, %d certificates", len(c.Sites), len(c.Certificates))
+	t.Cleanup(func() { s.Close() })
+	return path, s
+}
+
+const srvFile = `name: srv
+address: 10.0.10.1
+database: ozone.db
+certificates:
+  - {name: home, cert: /certs/home/fullchain.pem, key: /certs/home/privkey.pem}
+`
+
+// srvData is what the srv example's legacy sections import as.
+func srvData(t *testing.T) *store.Data {
+	t.Helper()
+	f, err := LoadFile("../../deploy/agents/srv.yaml")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !c.Site("vault.patapouf.club").Locked || c.Site("wiki.patapouf.club").Locked || !c.Certificate("home").Locked || c.Certificate("imported").Locked {
-		t.Error("locked flags wrong")
+	return f.Legacy.Data()
+}
+
+func TestLoad(t *testing.T) {
+	ctx := context.Background()
+	path, s := agent(t, srvFile)
+	// No configuration in the database yet: invalid, with a hint.
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "no zones") || !strings.Contains(err.Error(), "ozone import") {
+		t.Fatalf("empty database: %v", err)
 	}
-	if c.Site("plain.patapouf.club").HTTPS() {
-		t.Error("site without certificate served over HTTPS")
+	if err := s.Update(ctx, func(tx *store.Tx) error { return tx.Import(ctx, srvData(t)) }); err != nil {
+		t.Fatal(err)
 	}
-	// Managed() gives back exactly the UI's entries.
-	back := c.Managed()
-	if len(back.Sites) != 3 || len(back.Certificates) != 1 || back.Certificates[0].Name != "imported" {
-		t.Errorf("Managed(): %+v", back)
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Database != filepath.Join(filepath.Dir(path), "ozone.db") || c.Site("vault.patapouf.club") == nil || len(c.DNS.Servers) != 2 || c.DNS.Servers[0].ID == 0 {
+		t.Fatalf("loaded: %+v", c)
 	}
 
-	// The UI can't shadow a locked entry.
-	m.Sites = append(m.Sites, &Site{Name: "vault.patapouf.club", Upstream: "http://10.0.10.9"})
-	data, _ = Marshal(m)
-	_ = os.WriteFile(managed, data, 0o600)
-	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "maybe locked in config.yaml") {
-		t.Errorf("shadowing a locked site: %v", err)
+	// A missing database is an empty one, never created by a reader.
+	path2, _ := agent(t, strings.Replace(srvFile, "database: ozone.db", "database: none/ozone.db", 1))
+	if _, err := Load(path2); err == nil || !strings.Contains(err.Error(), "no zones") {
+		t.Fatalf("missing database: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(path2), "none")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a reader created the database")
+	}
+}
 
-	// A broken managed file is reported, not ignored.
-	_ = os.WriteFile(managed, []byte("sites: [{name: x, typo: 1}]\n"), 0o600)
-	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "managed.yaml") {
-		t.Errorf("broken managed.yaml: %v", err)
+func TestLegacySectionsRefused(t *testing.T) {
+	ctx := context.Background()
+	legacy := srvFile + "zones: [{suffix: patapouf.club, dns: explicit}]\nsites:\n  - {name: vault.patapouf.club, upstream: \"http://10.0.10.7\"}\n"
+	path, s := agent(t, legacy)
+	_, err := Load(path)
+	if !errors.Is(err, ErrImport) || !strings.Contains(err.Error(), "still has zones, sites") {
+		t.Fatalf("legacy file, empty database: %v", err)
 	}
-	// managed.yaml can't carry agent-level settings.
-	_ = os.WriteFile(managed, []byte("address: 10.0.0.1\n"), 0o600)
-	if _, err := Load(p); err == nil {
-		t.Error("managed.yaml set the address")
+	if err := s.Update(ctx, func(tx *store.Tx) error { return tx.Import(ctx, srvData(t)) }); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Load(path)
+	if !errors.Is(err, ErrImport) || !strings.Contains(err.Error(), "in both: zone patapouf.club, site vault.patapouf.club") {
+		t.Fatalf("legacy file and database: %v", err)
 	}
 }
 
 func TestUISection(t *testing.T) {
-	base, err := os.ReadFile("../../deploy/agents/srv.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	write := func(extra string) Paths {
-		p := filepath.Join(t.TempDir(), "config.yaml")
-		if err := os.WriteFile(p, append(append([]byte{}, base...), extra...), 0o600); err != nil {
+	ctx := context.Background()
+	load := func(extra string) (*Config, error) {
+		path, s := agent(t, srvFile+extra)
+		if err := s.Update(ctx, func(tx *store.Tx) error { return tx.Import(ctx, srvData(t)) }); err != nil {
 			t.Fatal(err)
 		}
-		return Paths{Config: p}
+		return Load(path)
 	}
-
-	c, err := Load(write(""))
+	c, err := load("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +390,7 @@ func TestUISection(t *testing.T) {
 		t.Errorf("without ui: %s %s", c.UIListen(), c.UIURL())
 	}
 
-	c, err = Load(write("ui: {name: Proxy.patapouf.club, certificate: home}\n"))
+	c, err = load("ui: {name: Proxy.patapouf.club, certificate: home}\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,11 +398,8 @@ func TestUISection(t *testing.T) {
 		t.Errorf("with ui: %s %s", c.UIListen(), c.UIURL())
 	}
 	s := c.Site("proxy.patapouf.club")
-	if s == nil || !s.Locked || s.Upstream != "http://127.0.0.1:2080" || s.Certificate != "home" {
+	if s == nil || !s.UISite() || s.Upstream != "http://127.0.0.1:2080" || s.Certificate != "home" {
 		t.Fatalf("ui site: %+v", s)
-	}
-	if len(c.Managed().Sites) != 0 {
-		t.Error("the ui site leaks into managed.yaml")
 	}
 
 	for extra, want := range map[string]string{
@@ -260,8 +409,33 @@ func TestUISection(t *testing.T) {
 		"ui: {name: proxy.patapouf.club, certificate: nope}\n":       `unknown certificate "nope"`,
 		"ui: {name: proxy.patapouf.club, certificate: home, x: 1}\n": "field x not found",
 	} {
-		if _, err := Load(write(extra)); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := load(extra); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: error %v, want %q", strings.TrimSpace(extra), err, want)
 		}
+	}
+}
+
+func TestSameData(t *testing.T) {
+	a := srvData(t)
+	b := srvData(t)
+	b.Servers[0].ID = 7
+	if !SameData(a, b) {
+		t.Error("ids count")
+	}
+	b.Sites[0].ShortName = !b.Sites[0].ShortName
+	if SameData(a, b) {
+		t.Error("a change is not seen")
+	}
+	// Records: by group name, ids aside; a record moved to another group
+	// is a change.
+	g := func(id int64, name string) store.Group { return store.Group{ID: id, Name: name} }
+	r := func(gid int64, name string) store.Record {
+		return store.Record{GroupID: gid, Name: name, Type: "A", Value: "192.0.2.1"}
+	}
+	x := &store.Data{Groups: []store.Group{g(1, "a"), g(2, "b")}, Records: []store.Record{r(1, "x.test"), r(2, "y.test")}}
+	y := &store.Data{Groups: []store.Group{g(9, "b"), g(8, "a")}, Records: []store.Record{r(9, "y.test"), r(8, "x.test")}}
+	z := &store.Data{Groups: []store.Group{g(9, "b"), g(8, "a")}, Records: []store.Record{r(9, "y.test"), r(9, "x.test")}}
+	if !SameData(x, y) || SameData(x, z) {
+		t.Error("records compared wrong")
 	}
 }

@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -37,63 +36,72 @@ const (
 // failureBackoff slows every failed login down.
 var failureBackoff = time.Second
 
-// HashPassword returns "user:$argon2id$..." for the password file.
-func HashPassword(user, password string) (string, error) {
-	if user == "" || strings.ContainsAny(user, ": \n") {
-		return "", errors.New("user must be non-empty, without spaces or colons")
+// MinPasswordLen is the shortest password the account takes.
+const MinPasswordLen = 12
+
+// CheckUser explains why a user name can't be used, or returns nil.
+func CheckUser(user string) error {
+	if user == "" || len(user) > 64 || strings.ContainsAny(user, ": \t\n") {
+		return errors.New("the user name must be 1 to 64 characters, without spaces or colons")
 	}
-	if len(password) < 12 {
-		return "", errors.New("password must have at least 12 characters")
+	return nil
+}
+
+// CheckPassword explains why a password can't be used, or returns nil.
+func CheckPassword(password string) error {
+	if len([]rune(password)) < MinPasswordLen {
+		return fmt.Errorf("the password must have at least %d characters", MinPasswordLen)
+	}
+	return nil
+}
+
+// kdf bounds the argon2 derivations running at once: each takes 64 MiB,
+// and /api/login and /api/setup take no session.
+var kdf = make(chan struct{}, 2)
+
+func derive(password string, salt []byte, t, m uint32, p uint8, n uint32) []byte {
+	kdf <- struct{}{}
+	defer func() { <-kdf }()
+	return argon2.IDKey([]byte(password), salt, t, m, p, n)
+}
+
+// HashPassword returns the password's argon2id hash, as the database
+// keeps it: $argon2id$v=19$m=65536,t=3,p=4$salt$key.
+func HashPassword(password string) (string, error) {
+	if err := CheckPassword(password); err != nil {
+		return "", err
 	}
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	key := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	key := derive(password, salt, argonTime, argonMemory, argonThreads, argonKeyLen)
 	b64 := base64.RawStdEncoding
-	return fmt.Sprintf("%s:$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", user, argon2.Version,
+	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version,
 		argonMemory, argonTime, argonThreads, b64.EncodeToString(salt), b64.EncodeToString(key)), nil
 }
 
-// account is the one account, read from the password file.
-type account struct {
-	user         string
-	salt, key    []byte
-	memory, time uint32
-	threads      uint8
-}
-
-func loadAccount(path string) (*account, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("%w (create it with: ozone passwd)", err)
-	}
-	user, hash, ok := strings.Cut(strings.TrimSpace(string(data)), ":")
-	if !ok {
-		return nil, fmt.Errorf("%s: want user:hash", path)
-	}
+// passwordMatches checks password against a hash HashPassword made.
+func passwordMatches(hash, password string) bool {
 	parts := strings.Split(hash, "$")
 	if len(parts) != 6 || parts[1] != "argon2id" {
-		return nil, fmt.Errorf("%s: not an argon2id hash", path)
+		return false
 	}
-	a := &account{user: user}
-	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &a.memory, &a.time, &a.threads); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+	var m, t uint32
+	var p uint8
+	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &m, &t, &p); err != nil {
+		return false
 	}
 	b64 := base64.RawStdEncoding
-	if a.salt, err = b64.DecodeString(parts[4]); err != nil {
-		return nil, fmt.Errorf("%s: salt: %w", path, err)
+	salt, err := b64.DecodeString(parts[4])
+	if err != nil {
+		return false
 	}
-	if a.key, err = b64.DecodeString(parts[5]); err != nil {
-		return nil, fmt.Errorf("%s: key: %w", path, err)
+	want, err := b64.DecodeString(parts[5])
+	if err != nil || len(want) == 0 {
+		return false
 	}
-	return a, nil
-}
-
-func (a *account) check(user, password string) bool {
-	key := argon2.IDKey([]byte(password), a.salt, a.time, a.memory, a.threads, uint32(len(a.key)))
-	userOK := subtle.ConstantTimeCompare([]byte(user), []byte(a.user)) == 1
-	return subtle.ConstantTimeCompare(key, a.key) == 1 && userOK
+	return subtle.ConstantTimeCompare(derive(password, salt, t, m, p, uint32(len(want))), want) == 1
 }
 
 type session struct {
@@ -102,6 +110,13 @@ type session struct {
 	created time.Time
 	seen    time.Time
 	flash   string
+}
+
+// count is how many sessions are open.
+func (ss *sessions) count() int {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	return len(ss.byID)
 }
 
 type sessions struct {
@@ -161,6 +176,13 @@ func (s *sessions) get(r *http.Request) *session {
 	}
 	se.seen = now
 	return se
+}
+
+// clear ends every session: the password changed.
+func (s *sessions) clear() {
+	s.mu.Lock()
+	s.byID = map[string]*session{}
+	s.mu.Unlock()
 }
 
 func (s *sessions) delete(r *http.Request) {
@@ -247,7 +269,12 @@ func overHTTPS(r *http.Request) bool {
 	return r.TLS != nil || (viaAgent(r) && r.Header.Get("X-Forwarded-Proto") == "https")
 }
 
+// validCSRF checks the token the frontend sends in a header with every
+// change. A header can't be set by a cross-site form, and the session
+// cookie is SameSite=Strict besides.
 func validCSRF(se *session, r *http.Request) bool {
-	got := r.PostFormValue("csrf")
+	got := r.Header.Get(csrfHeader)
 	return got != "" && subtle.ConstantTimeCompare([]byte(got), []byte(se.csrf)) == 1
 }
+
+const csrfHeader = "X-CSRF-Token"

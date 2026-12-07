@@ -1,14 +1,22 @@
 package agentapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
+	"codeberg.org/miekg/dns"
 	"github.com/caddyserver/caddy/v2"
+
+	"github.com/nebuloss/ozone/caddy/accesslog"
+	"github.com/nebuloss/ozone/caddy/zonedns"
 )
 
 func call(t *testing.T, method, target string) (*httptest.ResponseRecorder, error) {
@@ -95,5 +103,127 @@ func TestCertificateNothingServed(t *testing.T) {
 	var c CertificateResult
 	if err := json.Unmarshal(w.Body.Bytes(), &c); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLogs(t *testing.T) {
+	before := accesslog.Since(context.Background(), 0, 0, 0).Last
+	for range 3 {
+		accesslog.Add(accesslog.Entry{Kind: "dns", Client: "10.0.10.5", Host: "agentapi.test"})
+	}
+	w, err := call(t, http.MethodGet, "/ozone/logs?after="+strconv.FormatUint(before, 10)+"&limit=2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p accesslog.Page
+	if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Entries) != 2 || p.Entries[0].Seq != before+1 || p.Last != before+3 || p.Boot != accesslog.Boot {
+		t.Errorf("page: %s", w.Body)
+	}
+	// Nothing new: wait is bounded by the request.
+	start := time.Now()
+	w, err = call(t, http.MethodGet, "/ozone/logs?after="+strconv.FormatUint(p.Last, 10)+"&wait=50ms")
+	if err != nil || !strings.Contains(w.Body.String(), `"entries":[]`) || time.Since(start) < 50*time.Millisecond {
+		t.Errorf("wait: %s %v", w.Body, err)
+	}
+	for _, q := range []string{"after=-1", "limit=0", "limit=x", "wait=forever", "wait=-1s"} {
+		if _, err := call(t, http.MethodGet, "/ozone/logs?"+q); status(err) != http.StatusBadRequest {
+			t.Errorf("%s: %v", q, err)
+		}
+	}
+}
+
+// fakeDNS answers every A query with addr, over UDP.
+func fakeDNS(t *testing.T, addr string) string {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pc.Close() })
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			q := &dns.Msg{Data: append([]byte(nil), buf[:n]...)}
+			if q.Unpack() != nil || len(q.Question) != 1 {
+				continue
+			}
+			r := new(dns.Msg)
+			r.ID, r.Response, r.RecursionAvailable, r.Question = q.ID, true, true, q.Question
+			rr, err := dns.New(q.Question[0].Header().Name + " 60 IN A " + addr)
+			if err != nil {
+				continue
+			}
+			r.Answer = []dns.RR{rr}
+			if r.Pack() == nil {
+				_, _ = pc.WriteTo(r.Data, from)
+			}
+		}
+	}()
+	return pc.LocalAddr().String()
+}
+
+// TestLookupServer runs zonedns in-process and asks one of its servers
+// directly through /ozone/lookup?server=.
+func TestLookupServer(t *testing.T) {
+	ln, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listen := ln.LocalAddr().String()
+	ln.Close()
+	cfg := map[string]any{
+		"admin":   map[string]any{"disabled": true},
+		"logging": map[string]any{"logs": map[string]any{"default": map[string]any{"level": "ERROR"}}},
+		"apps": map[string]any{"zonedns": map[string]any{
+			"listen": []string{"udp/" + listen},
+			"allow":  []string{"127.0.0.0/8"},
+			"zones":  []any{map[string]any{"name": "corp.test"}},
+			"servers": []any{
+				map[string]any{"name": "office", "names": []string{"office.test"}, "reject": []string{"192.168.1.0/24"},
+					"upstreams": []any{map[string]any{"addr": fakeDNS(t, "192.168.1.20")}}},
+				map[string]any{"name": "public", "upstreams": []any{map[string]any{"addr": fakeDNS(t, "203.0.113.7")}}},
+			},
+		}},
+	}
+	raw, _ := json.Marshal(cfg)
+	if err := caddy.Load(raw, true); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = caddy.Stop() })
+
+	ask := func(target string) zonedns.Answer {
+		t.Helper()
+		w, err := call(t, http.MethodGet, target)
+		if err != nil {
+			t.Fatalf("%s: %v", target, err)
+		}
+		var a zonedns.Answer
+		if err := json.Unmarshal(w.Body.Bytes(), &a); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	// office's answer has an address in its reject list: reported, as
+	// that server's, even for a name of the agent's own zone.
+	if a := ask("/ozone/lookup?name=x.corp.test&server=office"); !a.Rejected || a.Result != "rejected" || a.Server != "office" || len(a.Values) != 1 || a.Values[0] != "192.168.1.20" {
+		t.Errorf("office: %+v", a)
+	}
+	if a := ask("/ozone/lookup?name=x.office.test&type=A&server=public"); a.Rejected || a.Result != "forwarded" || a.Values[0] != "203.0.113.7" {
+		t.Errorf("public: %+v", a)
+	}
+	// Through the resolver, office's rejected answer is a failure: the
+	// default answers, and says so.
+	if a := ask("/ozone/lookup?name=x.office.test"); a.Server != "public" || a.Values[0] != "203.0.113.7" {
+		t.Errorf("resolver: %+v", a)
+	}
+	if _, err := call(t, http.MethodGet, "/ozone/lookup?name=x.test&server=nope"); status(err) != http.StatusNotFound {
+		t.Errorf("unknown server: %v", err)
 	}
 }

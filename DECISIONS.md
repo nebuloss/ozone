@@ -3,6 +3,142 @@
 Every deviation from PLAN.md, and every choice the plan leaves open, with
 the reason. Newest first.
 
+## 2026-12-04: what the UI edits is in a database
+
+Replaces "one configuration file, edited by the UI" (same day), which
+kept everything in config.yaml with `locked: true` entries.
+
+- **Everything the UI shows is editable, as in claudication.** Zones
+  (where the sites are named), PROXY protocol sources, DNS settings
+  (on/off, listen, allow), DNS servers, static records (in named groups)
+  and sites live in a SQLite database, `/var/lib/ozone/ozone.db`
+  (`modernc.org/sqlite`, pure Go, so `CGO_ENABLED=0` builds still work).
+  Editing YAML in place, comments kept, worked for sites; zones, DNS
+  servers and their lists would have meant node surgery on every
+  section, and `locked` split the UI's data in two kinds.
+- **config.yaml keeps what provisioning owns:** `name`, `address`,
+  `admin_listen`, `ui`, `certificates` (names and paths of files
+  provisioning bind-mounts; read-only in the UI) and an optional
+  `database` path. It is root's again (`/etc/ozone` 0755, the file 0644):
+  the UI never writes it. `locked` is gone.
+- **One model:** `agentcfg.Merge` builds the same `Config` from the file
+  and the database, validated whole by the same rules as before; render,
+  check, apply and status don't know where a value came from. The config
+  view does: `file`, `database`, `default` or `running`.
+- **Each UI change is a transaction:** the edit, then the whole resulting
+  configuration validated and applied to the agent, then the commit. If
+  validation fails or Caddy refuses, nothing is committed (no file to put
+  back any more).
+- **`ozone import`** moves a config.yaml written the old way (zones, dns,
+  sites, proxy_protocol) into an empty database and removes those
+  sections from the file with the YAML-node editing kept for that only
+  (comments and layout survive). The examples in `deploy/agents/` stay in
+  that form: it is how an agent is provisioned. A file that still has the
+  sections is refused everywhere else ("run `ozone import`", or the
+  duplicates named when the database has a configuration too). Run again
+  on a database holding exactly that configuration, it only strips the
+  file, so an import cut short is finished by running it again. It also
+  moves `ui.passwd` into the database (same argon2id hash) and deletes it.
+- **Two processes, one database.** `ozone ui` (user ozone) writes; `ozone
+  check/apply/status`, often root from a shell, open it `mode=ro`, never
+  create it (a missing database reads as empty) and never migrate it.
+  WAL lets them read while the UI writes; busy_timeout makes `ozone
+  import`/`passwd` wait for the UI's write lock. A root process creating
+  the database gives the file to its directory's owner (ozone, through
+  `StateDirectory=`), and SQLite gives the -wal and -shm files root
+  creates to the database's owner, so a root reader never leaves files
+  the UI can't open. Both units run as ozone and share `StateDirectory=ozone`
+  (0700); the database is 0600. Schema: numbered migrations embedded in
+  the binary, applied by writers, `PRAGMA user_version`.
+- **The account is in the database** (one row, argon2id as before), and
+  only the console sets or changes it: `ozone passwd`, by whoever has a
+  shell on the agent. The UI notices (it watches the database) and ends
+  every session. The web has no way to create or change it (amended the
+  same day: a first-run setup page, and a password change needing the
+  current password, were dropped): a fresh agent's UI on 0.0.0.0:2080
+  would otherwise belong to whoever reached it first. Without an account,
+  `GET /api/session` says `needs_setup` and `POST /api/login` answers 409
+  "run ozone passwd on the agent", so the login page can say so.
+  `ui.passwd`, `--password-file` and the unit's condition on it are gone.
+  Sessions stay in memory: restarting the UI logs out.
+- **DNS servers replace forwarders and default upstreams.** A server is a
+  name ("Cloudflare", "ZEETIM-DNS"), upstreams, `names` (each with
+  everything below), `except`, `reject` (CIDRs), `no_fallback` and a
+  position. The most specific `names` match wins; a name under that
+  server's `except` goes to the next most specific server, then the
+  defaults. Servers without names are the defaults, tried in position
+  order (and skipped for names they except). An A/AAAA answer in a
+  `reject` network counts as that upstream failing, then the server
+  failing (fallback to the defaults unless `no_fallback`), which catches a
+  private resolver answering a captive or wrong-LAN address. Static
+  records still answer first; only answers from defaults are cached. The
+  query log and `/ozone/lookup` name the answering server, and the UI can
+  ask one server directly, from the agent, saying whether its answer
+  would be rejected. zonedns still reads `forwarders` and
+  `default_upstreams`, so an autosaved config from before loads on
+  `run --resume` after an upgrade.
+- **Import naming:** forwarders with the same upstreams and `no_fallback`
+  become one server named after their first upstream's address (Zeetim's
+  `zeetim.com` and `insia.net` become one "192.168.200.19"); the default
+  upstreams become one server per `server_name` (else address), named
+  after it. Names are made unique with " (2)".
+- **Zones are for sites; records are grouped by name** (migrations 002
+  and 003; amended twice the same day). A zone is a suffix the sites are
+  named under, nothing else. Static records are filed in named groups
+  ("Zeetim overrides", like a DNS server has a name), which only organise
+  them in the UI; removing a group removes its records. A record may take
+  any name but a site's (the error names the site), and is answered for
+  exactly its name and type before zones and servers: `hermes.insia.net`
+  is answered by the agent while the server for `insia.net` gets the rest
+  of the domain, and the other types of hermes's own name too. That is
+  the override case without a domain to declare, which records zones
+  (zones of a kind "records", tried first) made the operator do. Under an
+  authoritative zone a record's name gets NODATA for its other types,
+  like a site's name: the name exists there. Migration 003 turns each
+  records zone into a group of its name holding its records, and puts a
+  record no zone held in a group for its parent domain; `ozone import`
+  does the same for a legacy config.yaml (one group per parent domain,
+  `hermes.insia.net` → "insia.net").
+- **DNS off no longer requires zones without DNS:** with DNS disabled
+  the zones' modes are kept but inert, so DNS can be switched off and on
+  from the UI without editing every zone.
+
+## 2026-12-04: a TypeScript web UI, and status served from a cache
+
+- **The UI is a single-page app** in `web/` (TypeScript, React 18,
+  Tailwind 4, Vite), the stack of claudication's admin, with cafard's
+  layout: a top bar, a side navigation for the sections (a drawer on a
+  phone), and per section tabs that are real routes (`/sites/https`,
+  `/dns/lookup?name=...`, `/certificates/dev`). It replaces the
+  server-rendered pages. Go serves a JSON API under `/api` and the built
+  files, embedded in the binary; any other path gets `index.html`.
+- **The shell is claudication's admin, reused rather than redrawn:** its
+  header (mark and name on the left; theme switch, user and Sign out on
+  the right), the screens as tabs under it, and each screen's panels as a
+  SubNav. `route.ts`, the hooks `usePathTab`/`useHashPanel`, `theme.ts`,
+  the theme toggle, `Segmented` and `SubNav` are claudication's files,
+  copied as they are. The screen is the path (`/sites`), the panel the
+  hash (`/sites#https`), an item the rest of the path
+  (`/sites/forgejo.dev.patapouf.club#checks`). The side bar tried before
+  is gone: it duplicated the tabs.
+- **Same security model:** session cookie (HttpOnly, SameSite=Strict,
+  Secure over HTTPS), and every change needs the session's token in an
+  `X-CSRF-Token` header and a JSON body, which no cross-site form can
+  send. The CSP allows scripts and styles from the UI itself only; the
+  theme bootstrap is a file, not inline.
+- **New views from existing data:** DNS (names per zone, forwarding, a
+  lookup through the agent's own resolver), the agent (identity, how the UI
+  is reached, both YAML files), a certificate preview that reads the files
+  as their paths are typed.
+- **Why the UI felt slow:** not Caddy, which served sites in 7 ms, but the
+  status page. It ran every check on each load, one after the other, and a
+  dead forwarder (10.0.10.1:53 before srv-agent exists) waited out its 5 s
+  dial timeout; each more dead upstream added 5 s. Now the checks run in
+  parallel (a run costs the slowest check, not their sum), and the UI keeps
+  the last report: pages answer from it at once, a report older than 30 s
+  is refreshed in the background, a change refreshes it, and "Check now"
+  waits for a new run. `ozone status` prints the same report.
+
 ## 2026-11-30: how the web UI is reached
 
 - **`ui: {name, certificate}` in `config.yaml`** publishes the UI as a
@@ -27,15 +163,15 @@ the reason. Newest first.
   directory: an agent can now serve names from two certificates (e.g. a
   wildcard and a single name) without mixing them, and each site gets its
   own by SNI. certwatch watches exactly the declared files.
-- **Two files, one configuration.** `/etc/ozone/config.yaml` is written by
-  hand or provisioning and shown locked in the UI; the UI writes only
-  `/var/lib/ozone/managed.yaml`. Both are merged and validated as one, so
-  a name can't be declared twice and a managed site can use a locked
-  certificate. `agent.yaml` is renamed `config.yaml`.
+- **Two files, one configuration** (replaced on 2026-12-04 by one file
+  with `locked: true` entries, then the same day by config.yaml and a
+  database). `/etc/ozone/config.yaml` was written by
+  hand or provisioning and shown locked in the UI; the UI wrote only
+  `/var/lib/ozone/managed.yaml`. `agent.yaml` is renamed `config.yaml`.
 - **The UI refuses what a browser would refuse**: a certificate whose files
   don't load as a pair, that has expired, or that doesn't cover the
-  site's name. Each change is applied at once; if Caddy refuses it,
-  `managed.yaml` is put back.
+  site's name. Each change is applied at once; if Caddy refuses it, the
+  file is put back.
 - **A separate process** (`ozone ui`, `ozone-ui.service`, 127.0.0.1:2080),
   not a Caddy module: the UI can crash or restart without touching the
   proxy, and runs without `CAP_NET_BIND_SERVICE`. The agent publishes it as

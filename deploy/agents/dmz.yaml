@@ -1,12 +1,16 @@
 # dmz-agent (DMZ): the public sites, behind dmz-haproxy. No DNS: public
 # names live in Cloudflare.
+#
+# Provisioning writes this file; `ozone import` then moves its zones, dns
+# and sites into the database, where the web UI edits them.
 name: dmz
 address: 10.0.60.2
 proxy_protocol: [10.0.60.1]                # dmz-haproxy sends PROXY v2 on :443
 zones:
   - {suffix: patapouf.club, dns: none}
 certificates:
-  # Certimate's files, bind-mounted read-only from pve /rpool/certs/public.
+  # Certimate's files, bind-mounted read-only from pve /rpool/certs/public
+  # (provisioning owns the mount; the web UI shows them, read-only).
   - {name: public, cert: /certs/public/fullchain.pem, key: /certs/public/privkey.pem}
 sites:
   - {name: cafard.patapouf.club, upstream: "http://10.0.60.9:8790", certificate: public}

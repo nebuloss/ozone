@@ -99,14 +99,25 @@ func (n *netExchanger) exchange(ctx context.Context, u upstream, req *dns.Msg) (
 
 var errNoUpstream = errors.New("no upstream answered")
 
-// forward tries each upstream in order and returns the first usable answer.
-// SERVFAIL and REFUSED answers count as failures, so the next upstream is
-// tried; other answers (NXDOMAIN included) are final. The query sent
-// upstream always advertises EDNS with ednsSize; the client's DO bit is
-// kept.
-func forward(ctx context.Context, ex exchanger, ups []upstream, req *dns.Msg) (*dns.Msg, upstream, error) {
+// forward tries each upstream of server s in order and returns the first
+// usable answer. SERVFAIL and REFUSED answers count as failures, so the
+// next upstream is tried, and so does an answer with an address s must
+// never give (its reject list); other answers (NXDOMAIN included) are
+// final. The query sent upstream always advertises EDNS with ednsSize;
+// the client's DO bit is kept.
+func forward(ctx context.Context, ex exchanger, s *dnsServer, req *dns.Msg) (*dns.Msg, error) {
+	return exchangeServer(ctx, ex, s, req, true)
+}
+
+// ask is forward without the reject list: the first usable answer, even
+// one with a rejected address (LookupServer reports those).
+func ask(ctx context.Context, ex exchanger, s *dnsServer, req *dns.Msg) (*dns.Msg, error) {
+	return exchangeServer(ctx, ex, s, req, false)
+}
+
+func exchangeServer(ctx context.Context, ex exchanger, s *dnsServer, req *dns.Msg, reject bool) (*dns.Msg, error) {
 	var lastErr error = errNoUpstream
-	for _, u := range ups {
+	for _, u := range s.upstreams {
 		q := upstreamQuery(req)
 		resp, err := ex.exchange(ctx, u, q)
 		if err != nil {
@@ -117,9 +128,13 @@ func forward(ctx context.Context, ex exchanger, ups []upstream, req *dns.Msg) (*
 			lastErr = fmt.Errorf("%s: %s", u, dnsutil.RcodeToString(resp.Rcode))
 			continue
 		}
-		return resp, u, nil
+		if reject && s.rejects(resp) {
+			lastErr = fmt.Errorf("%s: answered with a rejected address", u)
+			continue
+		}
+		return resp, nil
 	}
-	return nil, upstream{}, lastErr
+	return nil, lastErr
 }
 
 // upstreamQuery builds a fresh query for req's question: a new ID, its own

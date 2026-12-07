@@ -1,67 +1,98 @@
 // Package ui is the agent's web UI, in the spirit of Nginx Proxy Manager:
-// add a site, switch HTTPS on by picking a certificate, declare
-// certificates by the paths of their files. Entries from config.yaml are
-// shown locked; everything the UI adds lives in managed.yaml. Every change
-// is validated with the whole configuration and applied at once; if the
-// agent refuses it, the file is put back as it was. The UI never issues
-// or writes certificates, it only points at them.
+// add a site, switch HTTPS on by picking a certificate, set the zones and
+// the DNS: settings, DNS servers, static records. Everything it edits is
+// in the database (internal/store); config.yaml, what provisioning owns
+// (the agent's identity, the certificate files), is shown, never written.
 //
-// Server-rendered HTML, no JavaScript. It listens on localhost and is
-// published like any other site by the agent itself.
+// Every change runs in a database transaction: the whole resulting
+// configuration (config.yaml and the database) is validated and applied
+// to the agent before the transaction commits; if it doesn't validate or
+// the agent refuses it, nothing is committed. The UI never issues or
+// writes certificates, it only points at them.
+//
+// It is a JSON API under /api and a TypeScript single-page app (web/,
+// built into webdist/ by `make web`) served for every other path, so each
+// view has its own URL. Its one account is in the database too, set from
+// the agent's console only (ozone passwd).
 package ui
 
 import (
-	"bytes"
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"html/template"
 	"io"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"net/http"
-	"os"
-	"path/filepath"
-	"sort"
+	"path"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nebuloss/ozone/internal/agentcfg"
+	"github.com/nebuloss/ozone/internal/agentcmd"
+	"github.com/nebuloss/ozone/internal/live"
+	"github.com/nebuloss/ozone/internal/store"
 )
 
-//go:embed templates/*.html static/*
-var assets embed.FS
+// webdist holds the built frontend. `make web` fills it; the .gitkeep
+// keeps the directory, so Go builds without Node (the UI then says it
+// wasn't built).
+//
+//go:embed all:webdist
+var webdist embed.FS
 
 // Config is what the UI needs.
 type Config struct {
-	Paths agentcfg.Paths
-	// PasswordFile holds "user:argon2id-hash".
-	PasswordFile string
+	// ConfigPath is the agent's config.yaml, which the UI reads.
+	ConfigPath string
+	// Store is the database the UI edits, open for writing.
+	Store *store.Store
 	// Apply loads a validated configuration into the running agent.
 	Apply func(ctx context.Context, c *agentcfg.Config) error
-	// Status writes the agent's checks and returns the problem count.
-	Status func(ctx context.Context, p agentcfg.Paths, out io.Writer) (int, error)
-	Logger *slog.Logger
-	Now    func() time.Time
+	// Status runs the agent's checks.
+	Status func(ctx context.Context, c *agentcfg.Config) (*agentcmd.Report, error)
+	// Lookup asks the agent's resolver, or with server (a name) that DNS
+	// server directly.
+	Lookup func(ctx context.Context, c *agentcfg.Config, server, name, qtype string) (*agentcmd.Answer, error)
+	// Logs reads the agent's request log: entries after a sequence
+	// number, waiting up to wait for one. Nil: the UI shows no log.
+	Logs func(ctx context.Context, c *agentcfg.Config, after uint64, limit int, wait time.Duration) (*agentcmd.LogPage, error)
+	// Runtime reads the agent process's figures. Nil: the diagnostics
+	// leave the agent out.
+	Runtime func(ctx context.Context, c *agentcfg.Config) (*agentcmd.Runtime, error)
+	// Version is the agent's build.
+	Version string
+	Logger  *slog.Logger
+	Now     func() time.Time
+	// Web replaces the embedded frontend (tests).
+	Web fs.FS
 }
 
 // Server is the UI.
 type Server struct {
 	cfg      Config
-	account  *account
 	sessions *sessions
-	tmpl     map[string]*template.Template
+	web      fs.FS
+	checks   *checker
+	hub      *live.Hub
 	mux      *http.ServeMux
 	mu       sync.Mutex // one change at a time
+	seen     seen       // when each notice was first worked out
+
+	// hash is the account's password hash as this process last knew it:
+	// when the database's differs (`ozone passwd` ran), every session ends.
+	hashMu sync.Mutex
+	hash   string
 }
 
-// New loads the account and the templates.
+// New sets the UI up on an open database.
 func New(cfg Config) (*Server, error) {
-	acct, err := loadAccount(cfg.PasswordFile)
-	if err != nil {
-		return nil, err
+	if cfg.Store == nil {
+		return nil, errors.New("ui: no database")
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -69,502 +100,310 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	s := &Server{cfg: cfg, account: acct, sessions: newSessions(), tmpl: map[string]*template.Template{}}
-	funcs := template.FuncMap{
-		"day":   func(t time.Time) string { return t.Format(time.DateOnly) },
-		"join":  strings.Join,
-		"short": func(name string) string { first, _, _ := strings.Cut(name, "."); return first },
+	s := &Server{cfg: cfg, sessions: newSessions(), web: cfg.Web, hub: live.New()}
+	if s.web == nil {
+		s.web, _ = fs.Sub(webdist, "webdist")
 	}
-	for _, page := range []string{"login", "status", "sites", "edit", "certs", "certedit"} {
-		t, err := template.New("layout.html").Funcs(funcs).ParseFS(assets, "templates/layout.html", "templates/"+page+".html")
-		if err != nil {
-			return nil, err
-		}
-		s.tmpl[page] = t
+	if a, err := cfg.Store.Admin(context.Background()); err == nil {
+		s.hash = a.Hash
+	} else if !errors.Is(err, store.ErrNoAdmin) {
+		return nil, err
 	}
-	static, _ := fs.Sub(assets, "static")
+	s.checks = &checker{s: s}
+	// Run the checks now, so the first page opened has a report.
+	s.checks.invalidate()
 
 	m := http.NewServeMux()
-	m.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
-	m.HandleFunc("GET /login", s.loginPage)
-	m.HandleFunc("POST /login", s.login)
-	m.HandleFunc("POST /logout", s.authed(s.logout))
-	m.HandleFunc("GET /{$}", s.authed(s.statusPage))
-	m.HandleFunc("POST /apply", s.authed(s.apply))
-	m.HandleFunc("GET /sites", s.authed(s.sitesPage))
-	m.HandleFunc("GET /sites/edit", s.authed(s.editPage))
-	m.HandleFunc("POST /sites/save", s.authed(s.saveSite))
-	m.HandleFunc("POST /sites/delete", s.authed(s.deleteSite))
-	m.HandleFunc("GET /certificates", s.authed(s.certsPage))
-	m.HandleFunc("GET /certificates/edit", s.authed(s.editCertPage))
-	m.HandleFunc("POST /certificates/save", s.authed(s.saveCert))
-	m.HandleFunc("POST /certificates/delete", s.authed(s.deleteCert))
+	m.HandleFunc("GET /api/session", s.session)
+	m.HandleFunc("POST /api/login", s.login)
+	m.HandleFunc("POST /api/logout", s.authed(s.logout))
+
+	m.HandleFunc("GET /api/overview", s.authed(s.overview))
+	m.HandleFunc("POST /api/apply", s.authed(s.apply))
+
+	m.HandleFunc("GET /api/sites", s.authed(s.listSites))
+	m.HandleFunc("POST /api/sites", s.authed(s.saveSite))
+	m.HandleFunc("GET /api/sites/{name}", s.authed(s.getSite))
+	m.HandleFunc("PUT /api/sites/{name}", s.authed(s.saveSite))
+	m.HandleFunc("DELETE /api/sites/{name}", s.authed(s.deleteSite))
+
+	m.HandleFunc("GET /api/certificates", s.authed(s.listCerts))
+	m.HandleFunc("GET /api/certificates/{name}", s.authed(s.getCert))
+
+	m.HandleFunc("GET /api/dns", s.authed(s.dns))
+	m.HandleFunc("GET /api/dns/lookup", s.authed(s.lookup))
+	m.HandleFunc("PUT /api/dns/settings", s.authed(s.putDNSSettings))
+	m.HandleFunc("POST /api/dns/servers", s.authed(s.saveServer))
+	m.HandleFunc("PUT /api/dns/servers/{id}", s.authed(s.saveServer))
+	m.HandleFunc("DELETE /api/dns/servers/{id}", s.authed(s.deleteServer))
+	m.HandleFunc("POST /api/dns/zones", s.authed(s.saveZone))
+	m.HandleFunc("PUT /api/dns/zones/{suffix}", s.authed(s.saveZone))
+	m.HandleFunc("DELETE /api/dns/zones/{suffix}", s.authed(s.deleteZone))
+	m.HandleFunc("POST /api/dns/groups", s.authed(s.saveGroup))
+	m.HandleFunc("PUT /api/dns/groups/{id}", s.authed(s.saveGroup))
+	m.HandleFunc("DELETE /api/dns/groups/{id}", s.authed(s.deleteGroup))
+	m.HandleFunc("POST /api/dns/records", s.authed(s.saveRecord))
+	m.HandleFunc("PUT /api/dns/records/{id}", s.authed(s.saveRecord))
+	m.HandleFunc("DELETE /api/dns/records/{id}", s.authed(s.deleteRecord))
+
+	m.HandleFunc("GET /api/settings", s.authed(s.getSettings))
+	m.HandleFunc("PUT /api/settings", s.authed(s.putSettings))
+
+	m.HandleFunc("GET /api/config", s.authed(s.configView))
+	m.HandleFunc("GET /api/notices", s.authed(s.notices))
+	m.HandleFunc("GET /api/diagnostics", s.authed(s.diagnostics))
+	m.HandleFunc("POST /api/notices/read", s.authed(s.markNotices))
+	m.HandleFunc("GET /api/logs", s.authed(s.logs))
+	m.HandleFunc("GET /api/events", s.authed(s.events))
+
+	m.HandleFunc("/", s.frontend)
 	s.mux = m
 	return s, nil
 }
 
-// ServeHTTP sets the security headers, then routes.
+// ServeHTTP sets the security headers, then routes. The script and the
+// styles are files of the build: no inline code, no other origin.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "same-origin")
-	h.Set("Cache-Control", "no-store")
 	s.mux.ServeHTTP(w, r)
+}
+
+// --- frontend
+
+// frontend serves a file of the build, or index.html for any other path:
+// the app routes on the client.
+func (s *Server) frontend(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		writeError(w, http.StatusNotFound, "no such API endpoint")
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeError(w, http.StatusMethodNotAllowed, "GET only")
+		return
+	}
+	name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+	if name != "" && name != "index.html" {
+		if b, err := fs.ReadFile(s.web, name); err == nil {
+			if ct := mime.TypeByExtension(path.Ext(name)); ct != "" {
+				w.Header().Set("Content-Type", ct)
+			}
+			// Vite names assets by content hash: they never change.
+			if strings.HasPrefix(name, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
+			w.Write(b)
+			return
+		}
+		if strings.HasPrefix(name, "assets/") {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	index, err := fs.ReadFile(s.web, "index.html")
+	if err != nil {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		io.WriteString(w, "ozone: the web UI wasn't built into this binary (make web).\n")
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Write(index)
+}
+
+// --- JSON
+
+type apiError struct {
+	Error string `json:"error"`
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, apiError{Error: msg})
+}
+
+// readJSON decodes a body strictly. Requiring the JSON content type is a
+// second guard against cross-site requests: a form can't send it.
+func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "send application/json")
+		return false
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		writeError(w, http.StatusBadRequest, "bad request: "+err.Error())
+		return false
+	}
+	return true
 }
 
 type handler func(w http.ResponseWriter, r *http.Request, se *session)
 
-// authed requires a session, and a valid CSRF token on every POST.
+// authed requires a session, and the CSRF header on every change.
 func (s *Server) authed(h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		se := s.sessions.get(r)
 		if se == nil {
-			if r.Method == http.MethodGet {
-				http.Redirect(w, r, "/login", http.StatusSeeOther)
-				return
-			}
-			http.Error(w, "not logged in", http.StatusUnauthorized)
+			writeError(w, http.StatusUnauthorized, "not logged in")
 			return
 		}
-		if r.Method == http.MethodPost {
-			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-			if !validCSRF(se, r) {
-				http.Error(w, "bad or missing form token; reload the page", http.StatusForbidden)
-				return
-			}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !validCSRF(se, r) {
+			writeError(w, http.StatusForbidden, "bad or missing CSRF token; reload the page")
+			return
 		}
 		h(w, r, se)
 	}
 }
 
-type page struct {
-	Title, User, CSRF, Flash, Error string
-	Agent                           string
-	Data                            any
+// --- the configuration
+
+// stored reads config.yaml and the database: the configuration as it is
+// stored, merged but not validated, so a page shows it even when it
+// doesn't validate (a fresh database has no zones).
+func (s *Server) stored(ctx context.Context) (*agentcfg.File, *store.Data, *agentcfg.Config, error) {
+	f, err := agentcfg.LoadFile(s.cfg.ConfigPath)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	d, err := s.cfg.Store.Data(ctx)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("the database: %w", err)
+	}
+	return f, d, agentcfg.Merge(f, d), nil
 }
 
-func (s *Server) render(w http.ResponseWriter, name string, se *session, p page) {
-	if se != nil {
-		p.User, p.CSRF = se.user, se.csrf
-		if p.Flash == "" {
-			p.Flash = s.sessions.takeFlash(se)
-		}
+// current is the configuration, validated: what the agent should run.
+func (s *Server) current(ctx context.Context) (*agentcfg.Config, error) {
+	f, err := agentcfg.LoadFile(s.cfg.ConfigPath)
+	if err != nil {
+		return nil, err
 	}
-	if c, err := agentcfg.Load(s.cfg.Paths); err == nil {
-		p.Agent = c.Name + " · " + c.Address
+	d, err := s.cfg.Store.Data(ctx)
+	if err != nil {
+		return nil, err
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := s.tmpl[name].Execute(w, p); err != nil {
-		s.cfg.Logger.Error("rendering page", "page", name, "err", err)
-	}
+	return agentcfg.Build(f, d)
 }
 
-func (s *Server) back(w http.ResponseWriter, r *http.Request, se *session, to, flash string) {
-	s.sessions.setFlash(se, flash)
-	http.Redirect(w, r, to, http.StatusSeeOther)
-}
-
-// --- login
-
-func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
-	if s.sessions.get(r) != nil {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
-		return
+// load is stored for a handler: it answers 500 itself when reading fails.
+func (s *Server) load(w http.ResponseWriter, r *http.Request) (*agentcfg.File, *store.Data, *agentcfg.Config, bool) {
+	f, d, c, err := s.stored(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "the configuration can't be read: "+err.Error())
+		return nil, nil, nil, false
 	}
-	s.render(w, "login", nil, page{Title: "Log in"})
-}
-
-func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
-	client := clientOf(r)
-	if s.sessions.locked(client) {
-		w.WriteHeader(http.StatusTooManyRequests)
-		s.render(w, "login", nil, page{Title: "Log in", Error: "Too many failed attempts; wait 15 minutes."})
-		return
-	}
-	if !s.account.check(r.PostFormValue("user"), r.PostFormValue("password")) {
-		s.sessions.failed(client)
-		s.cfg.Logger.Warn("failed login", "client", client)
-		time.Sleep(failureBackoff)
-		w.WriteHeader(http.StatusUnauthorized)
-		s.render(w, "login", nil, page{Title: "Log in", Error: "Wrong user or password."})
-		return
-	}
-	id, _ := s.sessions.create(s.account.user)
-	http.SetCookie(w, &http.Cookie{
-		Name: cookieName, Value: id, Path: "/", HttpOnly: true, Secure: overHTTPS(r),
-		SameSite: http.SameSiteStrictMode, MaxAge: int(sessionMaxAge / time.Second),
-	})
-	s.cfg.Logger.Info("login", "user", s.account.user, "client", client)
-	http.Redirect(w, r, "/", http.StatusSeeOther)
-}
-
-func (s *Server) logout(w http.ResponseWriter, r *http.Request, _ *session) {
-	s.sessions.delete(r)
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: overHTTPS(r)})
-	http.Redirect(w, r, "/login", http.StatusSeeOther)
+	return f, d, c, true
 }
 
 // --- changes
 
-// change edits managed.yaml through f, validates the result with the
-// whole configuration, writes it and applies it. If the agent refuses it,
-// managed.yaml is put back. It returns the applied configuration.
-func (s *Server) change(ctx context.Context, f func(m *agentcfg.Managed) error) (*agentcfg.Config, error) {
+// Errors of a change, and their status.
+type (
+	// badInput is a request that makes no sense: 400.
+	badInput struct{ msg string }
+	// conflict is a name taken, by the UI's own site for instance: 409.
+	conflict struct{ msg string }
+)
+
+func (e *badInput) Error() string { return e.msg }
+func (e *conflict) Error() string { return e.msg }
+
+func bad(format string, args ...any) error       { return &badInput{fmt.Sprintf(format, args...)} }
+func conflicts(format string, args ...any) error { return &conflict{fmt.Sprintf(format, args...)} }
+
+// change runs edit in a database transaction, then validates the whole
+// resulting configuration (and check, if given, on it), applies it to the
+// agent, and only then commits. Nothing is committed when any step fails.
+// The topics (and config) are told.
+func (s *Server) change(ctx context.Context, edit func(tx *store.Tx) error, check func(c *agentcfg.Config) error, topics ...live.Topic) (*agentcfg.Config, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	path := s.cfg.Paths.Managed
-	old, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	m, err := agentcfg.ReadManaged(path)
+	f, err := agentcfg.LoadFile(s.cfg.ConfigPath)
 	if err != nil {
 		return nil, err
 	}
-	if err := f(m); err != nil {
+	tx, err := s.cfg.Store.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("the database: %w", err)
+	}
+	defer tx.Rollback()
+	if err := edit(tx); err != nil {
 		return nil, err
 	}
-	data, err := agentcfg.Marshal(m)
+	d, err := tx.Data(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
+	// The change's own check (a certificate covering its site) and the
+	// whole configuration's validation, both reported.
+	var errs []error
+	if check != nil {
+		if err := check(agentcfg.Merge(f, d)); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".managed.yaml.")
+	c, err := agentcfg.Build(f, d)
 	if err != nil {
-		return nil, err
+		errs = append(errs, err)
 	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return nil, err
-	}
-	if err := tmp.Close(); err != nil {
-		return nil, err
-	}
-	c, err := agentcfg.Load(agentcfg.Paths{Config: s.cfg.Paths.Config, Managed: tmp.Name()})
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return nil, err
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
 	}
 	if err := s.cfg.Apply(ctx, c); err != nil {
-		restore(path, old)
 		return nil, fmt.Errorf("the agent refused the change, nothing was changed: %w", err)
 	}
+	if err := tx.Commit(); err != nil {
+		// The agent runs c, which the database doesn't hold: put back
+		// what it does hold.
+		if old, err2 := s.current(ctx); err2 == nil {
+			if err2 := s.cfg.Apply(ctx, old); err2 != nil {
+				s.cfg.Logger.Error("the agent runs a change the database doesn't hold", "err", err2)
+			}
+		}
+		return nil, fmt.Errorf("the database refused the change: %w", err)
+	}
+	s.hub.Changed(append(topics, live.Config)...)
+	s.checks.invalidate()
 	return c, nil
 }
 
-func restore(path string, old []byte) {
-	if old == nil {
-		os.Remove(path)
-		return
+// changeError answers a refused change: 400 bad input, 404 missing, 409
+// duplicate, 422 invalid configuration or refused by the agent.
+func changeError(w http.ResponseWriter, err error) {
+	var bi *badInput
+	var cf *conflict
+	switch {
+	case errors.As(err, &bi):
+		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, err.Error())
+	case errors.As(err, &cf), errors.Is(err, store.ErrDuplicate):
+		writeError(w, http.StatusConflict, err.Error())
+	default:
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
 	}
-	_ = os.WriteFile(path, old, 0o600)
-}
-
-// --- status
-
-func (s *Server) statusPage(w http.ResponseWriter, r *http.Request, se *session) {
-	var out bytes.Buffer
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	n, err := s.cfg.Status(ctx, s.cfg.Paths, &out)
-	p := page{Title: "Status", Data: map[string]any{"Report": out.String(), "Problems": n}}
-	if err != nil {
-		p.Error = err.Error()
-	}
-	s.render(w, "status", se, p)
 }
 
 func (s *Server) apply(w http.ResponseWriter, r *http.Request, se *session) {
-	c, err := agentcfg.Load(s.cfg.Paths)
+	c, err := s.current(r.Context())
 	if err == nil {
 		err = s.cfg.Apply(r.Context(), c)
 	}
 	if err != nil {
-		s.back(w, r, se, "/", "Apply failed: "+err.Error())
+		writeError(w, http.StatusUnprocessableEntity, "Apply failed: "+err.Error())
 		return
 	}
-	s.back(w, r, se, "/", "Configuration applied.")
-}
-
-// --- sites
-
-type siteRow struct {
-	*agentcfg.Site
-	Cert    *certInfo
-	Problem string
-}
-
-func (s *Server) certInfos(c *agentcfg.Config) []certInfo {
-	var out []certInfo
-	for _, x := range c.Certificates {
-		info := inspect(x, s.cfg.Now())
-		for _, site := range c.Sites {
-			if site.Certificate == x.Name {
-				info.UsedBy = append(info.UsedBy, site.Name)
-			}
-		}
-		out = append(out, info)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
-}
-
-func (s *Server) sitesPage(w http.ResponseWriter, r *http.Request, se *session) {
-	c, err := agentcfg.Load(s.cfg.Paths)
-	if err != nil {
-		s.render(w, "sites", se, page{Title: "Sites", Error: err.Error()})
-		return
-	}
-	infos := map[string]*certInfo{}
-	for _, ci := range s.certInfos(c) {
-		infos[ci.Name] = &ci
-	}
-	var rows []siteRow
-	for _, site := range c.Sites {
-		row := siteRow{Site: site}
-		if site.HTTPS() {
-			row.Cert = infos[site.Certificate]
-			if row.Cert != nil && !covers(*row.Cert, site.Name) {
-				row.Problem = "the certificate doesn't cover this name"
-			}
-		}
-		rows = append(rows, row)
-	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
-	s.render(w, "sites", se, page{Title: "Sites", Data: rows})
-}
-
-type editData struct {
-	Original string
-	Site     agentcfg.Site
-	Certs    []certInfo
-	Zones    []string
-}
-
-func (s *Server) editData(c *agentcfg.Config, orig string, site agentcfg.Site) editData {
-	d := editData{Original: orig, Site: site, Certs: s.certInfos(c)}
-	for _, z := range c.Zones {
-		d.Zones = append(d.Zones, z.Suffix)
-	}
-	return d
-}
-
-func (s *Server) editPage(w http.ResponseWriter, r *http.Request, se *session) {
-	c, err := agentcfg.Load(s.cfg.Paths)
-	if err != nil {
-		s.render(w, "edit", se, page{Title: "Site", Error: err.Error()})
-		return
-	}
-	name := r.URL.Query().Get("name")
-	if name == "" {
-		s.render(w, "edit", se, page{Title: "New site", Data: s.editData(c, "", agentcfg.Site{})})
-		return
-	}
-	site := c.Site(name)
-	if site == nil {
-		http.NotFound(w, r)
-		return
-	}
-	s.render(w, "edit", se, page{Title: name, Data: s.editData(c, name, *site)})
-}
-
-func siteFromForm(r *http.Request) agentcfg.Site {
-	f := func(k string) string { return strings.TrimSpace(r.PostFormValue(k)) }
-	return agentcfg.Site{
-		Name:                agentcfg.Name(f("name")),
-		Upstream:            f("upstream"),
-		Certificate:         f("certificate"),
-		WebsocketUpstream:   f("websocket_upstream"),
-		TLSInsecureUpstream: r.PostFormValue("tls_insecure_upstream") == "on",
-		ShortName:           r.PostFormValue("short_name") == "on",
-	}
-}
-
-func (s *Server) saveSite(w http.ResponseWriter, r *http.Request, se *session) {
-	orig := r.PostFormValue("original")
-	site := siteFromForm(r)
-	_, err := s.change(r.Context(), func(m *agentcfg.Managed) error {
-		if err := s.checkCertCovers(site); err != nil {
-			return err
-		}
-		if orig == "" {
-			m.Sites = append(m.Sites, &site)
-			return nil
-		}
-		for i, x := range m.Sites {
-			if x.Name == orig {
-				m.Sites[i] = &site
-				return nil
-			}
-		}
-		return fmt.Errorf("site %s can't be changed here (locked in config.yaml, or removed)", orig)
-	})
-	if err != nil {
-		c, _ := agentcfg.Load(s.cfg.Paths)
-		var d editData
-		if c != nil {
-			d = s.editData(c, orig, site)
-		}
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		s.render(w, "edit", se, page{Title: "Site", Error: err.Error(), Data: d})
-		return
-	}
-	s.cfg.Logger.Info("site saved", "user", se.user, "site", site.Name)
-	s.back(w, r, se, "/sites", "Saved and applied: "+site.Name+".")
-}
-
-// checkCertCovers refuses a certificate that isn't valid for the site's
-// name, as a browser would.
-func (s *Server) checkCertCovers(site agentcfg.Site) error {
-	if !site.HTTPS() {
-		return nil
-	}
-	c, err := agentcfg.Load(s.cfg.Paths)
-	if err != nil {
-		return err
-	}
-	x := c.Certificate(site.Certificate)
-	if x == nil {
-		return fmt.Errorf("unknown certificate %q", site.Certificate)
-	}
-	info := inspect(x, s.cfg.Now())
-	if err := usable(info); err != nil {
-		return err
-	}
-	if !covers(info, site.Name) {
-		return fmt.Errorf("certificate %s covers %s, not %s", x.Name, strings.Join(info.Names, ", "), site.Name)
-	}
-	return nil
-}
-
-func (s *Server) deleteSite(w http.ResponseWriter, r *http.Request, se *session) {
-	name := r.PostFormValue("name")
-	_, err := s.change(r.Context(), func(m *agentcfg.Managed) error {
-		for i, x := range m.Sites {
-			if x.Name == name {
-				m.Sites = append(m.Sites[:i], m.Sites[i+1:]...)
-				return nil
-			}
-		}
-		return fmt.Errorf("site %s can't be removed here (locked in config.yaml, or already gone)", name)
-	})
-	if err != nil {
-		s.back(w, r, se, "/sites", err.Error())
-		return
-	}
-	s.cfg.Logger.Info("site removed", "user", se.user, "site", name)
-	s.back(w, r, se, "/sites", "Removed and applied: "+name+".")
-}
-
-// --- certificates
-
-func (s *Server) certsPage(w http.ResponseWriter, r *http.Request, se *session) {
-	c, err := agentcfg.Load(s.cfg.Paths)
-	if err != nil {
-		s.render(w, "certs", se, page{Title: "Certificates", Error: err.Error()})
-		return
-	}
-	s.render(w, "certs", se, page{Title: "Certificates", Data: s.certInfos(c)})
-}
-
-type certEdit struct {
-	Original string
-	Cert     agentcfg.Certificate
-}
-
-func (s *Server) editCertPage(w http.ResponseWriter, r *http.Request, se *session) {
-	name := r.URL.Query().Get("name")
-	if name == "" {
-		s.render(w, "certedit", se, page{Title: "New certificate", Data: certEdit{}})
-		return
-	}
-	c, err := agentcfg.Load(s.cfg.Paths)
-	if err != nil {
-		s.render(w, "certedit", se, page{Title: "Certificate", Error: err.Error()})
-		return
-	}
-	x := c.Certificate(name)
-	if x == nil {
-		http.NotFound(w, r)
-		return
-	}
-	s.render(w, "certedit", se, page{Title: name, Data: certEdit{Original: name, Cert: *x}})
-}
-
-// saveCert adds a certificate, or changes one added here. The files must
-// load as a pair and be valid for every site already using it.
-func (s *Server) saveCert(w http.ResponseWriter, r *http.Request, se *session) {
-	orig := r.PostFormValue("original")
-	x := agentcfg.Certificate{
-		Name: strings.TrimSpace(r.PostFormValue("name")),
-		Cert: strings.TrimSpace(r.PostFormValue("cert")),
-		Key:  strings.TrimSpace(r.PostFormValue("key")),
-	}
-	_, err := s.change(r.Context(), func(m *agentcfg.Managed) error {
-		info := inspect(&x, s.cfg.Now())
-		if err := usable(info); err != nil {
-			return err
-		}
-		if orig == "" {
-			m.Certificates = append(m.Certificates, &x)
-			return nil
-		}
-		for i, old := range m.Certificates {
-			if old.Name != orig {
-				continue
-			}
-			for _, site := range m.Sites {
-				if site.Certificate != orig {
-					continue
-				}
-				if x.Name != orig {
-					site.Certificate = x.Name // follow the rename
-				}
-				if !covers(info, site.Name) {
-					return fmt.Errorf("%s uses this certificate, and the new files don't cover it", site.Name)
-				}
-			}
-			m.Certificates[i] = &x
-			return nil
-		}
-		return fmt.Errorf("certificate %s can't be changed here (locked in config.yaml, or removed)", orig)
-	})
-	if err != nil {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		s.render(w, "certedit", se, page{Title: "Certificate", Error: err.Error(), Data: certEdit{Original: orig, Cert: x}})
-		return
-	}
-	s.cfg.Logger.Info("certificate saved", "user", se.user, "certificate", x.Name)
-	s.back(w, r, se, "/certificates", "Saved and applied: certificate "+x.Name+".")
-}
-
-func (s *Server) deleteCert(w http.ResponseWriter, r *http.Request, se *session) {
-	name := r.PostFormValue("name")
-	_, err := s.change(r.Context(), func(m *agentcfg.Managed) error {
-		for _, site := range m.Sites {
-			if site.Certificate == name {
-				return fmt.Errorf("certificate %s is used by %s", name, site.Name)
-			}
-		}
-		for i, x := range m.Certificates {
-			if x.Name == name {
-				m.Certificates = append(m.Certificates[:i], m.Certificates[i+1:]...)
-				return nil
-			}
-		}
-		return fmt.Errorf("certificate %s can't be removed here (locked in config.yaml, or already gone)", name)
-	})
-	if err != nil {
-		s.back(w, r, se, "/certificates", err.Error())
-		return
-	}
-	s.cfg.Logger.Info("certificate removed", "user", se.user, "certificate", name)
-	s.back(w, r, se, "/certificates", "Removed certificate "+name+" (its files are untouched).")
+	s.checks.invalidate()
+	s.cfg.Logger.Info("configuration applied", "user", se.user)
+	w.WriteHeader(http.StatusNoContent)
 }

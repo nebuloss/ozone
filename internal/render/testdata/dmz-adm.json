@@ -24,6 +24,9 @@
           "listen": [
             "10.0.60.5:80"
           ],
+          "logs": {
+            "default_logger_name": "ozone"
+          },
           "routes": [
             {
               "handle": [
@@ -55,6 +58,9 @@
           "listen": [
             "10.0.60.5:443"
           ],
+          "logs": {
+            "default_logger_name": "ozone"
+          },
           "routes": [
             {
               "handle": [
@@ -131,6 +137,26 @@
           "name": "dmz.patapouf.club"
         }
       ]
+    }
+  },
+  "logging": {
+    "logs": {
+      "default": {
+        "exclude": [
+          "http.log.access.ozone"
+        ]
+      },
+      "ozone_access": {
+        "encoder": {
+          "format": "json"
+        },
+        "include": [
+          "http.log.access.ozone"
+        ],
+        "writer": {
+          "output": "ozone"
+        }
+      }
     }
   }
 }

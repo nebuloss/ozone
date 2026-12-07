@@ -3,8 +3,11 @@
 // The names it answers come from the agent's own HTTP sites: every host
 // matcher of the "http" app that falls inside one of the configured zones
 // becomes a record pointing at the agent's address. Static records can be
-// added on top. Names it doesn't own are forwarded by suffix (the longest
-// matching forwarder wins), then to the default upstreams.
+// added on top. Names it doesn't own are forwarded to a DNS server: the
+// one with the most specific matching name (unless the name is one of its
+// exceptions: then the next most specific), else the default servers, in
+// order. An answer carrying an address a server must never give (its
+// reject list) counts as that server failing.
 //
 // Zones have two modes:
 //
@@ -79,22 +82,30 @@ type App struct {
 	// SkipSiteNames disables deriving records from the "http" app.
 	SkipSiteNames bool `json:"skip_site_names,omitempty"`
 
-	// Records are static records added to the derived ones.
+	// Records are static records added to the derived ones, anywhere:
+	// they are answered before zones and servers, for their own name and
+	// types only (another type of the name goes on as if there were no
+	// record, but under an authoritative zone, where it gets NODATA).
 	Records []Record `json:"records,omitempty"`
 
-	// Forwarders send names under a suffix to specific upstreams.
-	Forwarders []Forwarder `json:"forwarders,omitempty"`
+	// Servers receive the names the agent doesn't own. A server with
+	// names answers them and everything below (the most specific match
+	// wins); one without is a default, asked in list order for every
+	// other name, and as the fallback when a server with names fails.
+	// Without defaults, unclaimed names get REFUSED.
+	Servers []Server `json:"servers,omitempty"`
 
-	// DefaultUpstreams receive every name no zone or forwarder claims, and
-	// act as the fallback when a forwarder's upstreams all fail. Without
-	// them, such names get REFUSED.
-	DefaultUpstreams []Upstream `json:"default_upstreams,omitempty"`
+	// Forwarders and DefaultUpstreams are the config written before
+	// servers existed. They are still read, as servers, so an agent's
+	// autosaved config loads after an upgrade.
+	Forwarders       []Forwarder `json:"forwarders,omitempty"`
+	DefaultUpstreams []Upstream  `json:"default_upstreams,omitempty"`
 
 	// UpstreamTimeout is the time allowed to each upstream. Default 2s.
 	UpstreamTimeout caddy.Duration `json:"upstream_timeout,omitempty"`
 
-	// CacheSize is the number of answers from the default upstreams kept
-	// (forwarders are never cached). Default 4096;
+	// CacheSize is the number of answers from the default servers kept
+	// (servers with names are never cached). Default 4096;
 	// a negative value disables the cache.
 	CacheSize int `json:"cache_size,omitempty"`
 
@@ -128,7 +139,28 @@ type Record struct {
 	TTL   int    `json:"ttl,omitempty"`
 }
 
-// Forwarder sends every name under Suffix to Upstreams.
+// Server is a DNS server names are forwarded to.
+type Server struct {
+	// Name identifies it in the query log and the counters.
+	Name      string     `json:"name"`
+	Upstreams []Upstream `json:"upstreams"`
+	// Names are the names it answers, each with everything below it.
+	// None: a default server.
+	Names []string `json:"names,omitempty"`
+	// Except are names (and all below) it must not be asked: the next
+	// most specific server is, or the defaults.
+	Except []string `json:"except,omitempty"`
+	// Reject lists networks (CIDR or address): an answer with an A or
+	// AAAA record in one counts as the server failing, like SERVFAIL.
+	Reject []string `json:"reject,omitempty"`
+	// NoFallback keeps its names off the default servers when it fails:
+	// the client gets SERVFAIL. Use it for private names a public
+	// resolver must not see.
+	NoFallback bool `json:"no_fallback,omitempty"`
+}
+
+// Forwarder sends every name under Suffix to Upstreams. Superseded by
+// Server.
 type Forwarder struct {
 	Suffix    string     `json:"suffix"`
 	Upstreams []Upstream `json:"upstreams"`
@@ -157,7 +189,7 @@ func (App) CaddyModule() caddy.ModuleInfo {
 	}
 }
 
-// Provision builds the resolver: the record table, zones, forwarders,
+// Provision builds the resolver: the record table, zones, servers,
 // cache, access list and counters.
 func (a *App) Provision(ctx caddy.Context) error {
 	a.ctx = ctx
@@ -199,10 +231,10 @@ func (a *App) Provision(ctx caddy.Context) error {
 				return fmt.Errorf("site %q is in a zone but neither answer_ipv4 nor answer_ipv6 is set", h)
 			}
 			if ip4.IsValid() {
-				table.add(h, newA(h, ttl, ip4))
+				table.addSite(h, newA(h, ttl, ip4))
 			}
 			if ip6.IsValid() {
-				table.add(h, newAAAA(h, ttl, ip6))
+				table.addSite(h, newAAAA(h, ttl, ip6))
 			}
 		}
 	}
@@ -214,13 +246,9 @@ func (a *App) Provision(ctx caddy.Context) error {
 		table.add(r.Name, rr)
 	}
 
-	fwd, err := buildForwarders(a.Forwarders)
+	servers, err := buildServers(append(append([]Server(nil), a.Servers...), legacyServers(a.Forwarders, a.DefaultUpstreams)...))
 	if err != nil {
 		return err
-	}
-	def, err := buildUpstreams(a.DefaultUpstreams)
-	if err != nil {
-		return fmt.Errorf("default_upstreams: %w", err)
 	}
 
 	acl, err := newACL(a.Allow)
@@ -244,8 +272,7 @@ func (a *App) Provision(ctx caddy.Context) error {
 	a.resolver = &resolver{
 		table:      table,
 		zones:      zones,
-		forwarders: fwd,
-		defaults:   def,
+		servers:    servers,
 		exchanger:  &netExchanger{timeout: timeout},
 		cache:      newCache(cacheSize),
 		acl:        acl,
@@ -310,12 +337,57 @@ func (a *App) Stop() error {
 // Answer is the outcome of a Lookup.
 type Answer struct {
 	Rcode  string   `json:"rcode"`
-	Result string   `json:"result"` // local, nxdomain, forwarded, ...
-	Values []string `json:"values"` // rdata of the answer records of the asked type
+	Result string   `json:"result"`           // local, nxdomain, forwarded, ...
+	Server string   `json:"server,omitempty"` // the DNS server that answered, if forwarded
+	Values []string `json:"values"`           // rdata of the answer records of the asked type
+	// Rejected is set by LookupServer when the answer has an address in
+	// the server's reject list (Result is then "rejected").
+	Rejected bool `json:"rejected,omitempty"`
+}
+
+// ErrUnknownServer is LookupServer asked for a server the app doesn't
+// have.
+var ErrUnknownServer = errors.New("no such DNS server")
+
+// LookupServer asks one DNS server directly, through its upstreams in
+// order, bypassing the owned names, the zones, the cache and the choice
+// of server (names, except): what that server answers, from the agent's
+// network position. An answer with an address in the server's reject list
+// is returned with Rejected set and Result "rejected"; when every
+// upstream fails, the answer is SERVFAIL.
+func (a *App) LookupServer(ctx context.Context, server, name string, qtype uint16) (Answer, error) {
+	if a.resolver == nil {
+		return Answer{}, errors.New("zonedns is not provisioned")
+	}
+	s := a.resolver.servers.byName(server)
+	if s == nil {
+		return Answer{}, fmt.Errorf("%w: %q", ErrUnknownServer, server)
+	}
+	req := dnsutil.SetQuestion(new(dns.Msg), dnsutil.Fqdn(name), qtype)
+	if req == nil {
+		return Answer{}, fmt.Errorf("unknown type %d", qtype)
+	}
+	req.RecursionDesired = true
+	out := Answer{Server: s.name, Values: []string{}}
+	resp, err := ask(ctx, a.resolver.exchanger, s, req)
+	if err != nil {
+		out.Rcode, out.Result = dnsutil.RcodeToString(dns.RcodeServerFailure), resultUpstream
+		return out, nil
+	}
+	out.Rcode, out.Result = dnsutil.RcodeToString(resp.Rcode), resultForwarded
+	if s.rejects(resp) {
+		out.Rejected, out.Result = true, resultRejected
+	}
+	for _, rr := range resp.Answer {
+		if dns.RRToType(rr) == qtype {
+			out.Values = append(out.Values, rr.Data().String())
+		}
+	}
+	return out, nil
 }
 
 // Lookup resolves name for qtype exactly as a client on loopback would be
-// answered: owned names, zones, forwarders and cache included. It lets the
+// answered: owned names, zones, servers and cache included. It lets the
 // controller test an agent's DNS through the agent's admin endpoint.
 func (a *App) Lookup(ctx context.Context, name string, qtype uint16) (Answer, error) {
 	if a.resolver == nil {
@@ -325,8 +397,8 @@ func (a *App) Lookup(ctx context.Context, name string, qtype uint16) (Answer, er
 	if req == nil {
 		return Answer{}, fmt.Errorf("unknown type %d", qtype)
 	}
-	resp, result := a.resolver.resolve(ctx, netip.MustParseAddr("127.0.0.1"), req)
-	out := Answer{Rcode: dnsutil.RcodeToString(resp.Rcode), Result: result, Values: []string{}}
+	resp, result, server := a.resolver.resolve(ctx, netip.MustParseAddr("127.0.0.1"), req)
+	out := Answer{Rcode: dnsutil.RcodeToString(resp.Rcode), Result: result, Server: server, Values: []string{}}
 	for _, rr := range resp.Answer {
 		if dns.RRToType(rr) == qtype {
 			out.Values = append(out.Values, rr.Data().String())
@@ -341,6 +413,14 @@ func (a *App) Stats() Snapshot {
 		return Snapshot{}
 	}
 	return a.resolver.stats.snapshot()
+}
+
+// CacheEntries is how many answers the resolver keeps now.
+func (a *App) CacheEntries() int {
+	if a.resolver == nil {
+		return 0
+	}
+	return a.resolver.cache.len()
 }
 
 func (a *App) stopServers() {

@@ -20,6 +20,7 @@ import (
 	"github.com/caddyserver/caddy/v2"
 	_ "github.com/caddyserver/caddy/v2/modules/standard"
 
+	_ "github.com/nebuloss/ozone/caddy/accesslog"
 	_ "github.com/nebuloss/ozone/caddy/agentapi"
 	_ "github.com/nebuloss/ozone/caddy/certwatch"
 	_ "github.com/nebuloss/ozone/caddy/zonedns"
@@ -32,7 +33,7 @@ var examples = []string{"adm", "dmz-adm", "dmz", "dev", "srv"}
 
 func load(t *testing.T, name string) *agentcfg.Config {
 	t.Helper()
-	c, err := agentcfg.Load(agentcfg.Paths{Config: filepath.Join("../../deploy/agents", name+".yaml")})
+	c, err := agentcfg.Seed(filepath.Join("../../deploy/agents", name+".yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,12 +137,21 @@ func TestContent(t *testing.T) {
 		t.Errorf("adm answers %v", dns["answer_ipv4"])
 	}
 	nf := map[string]bool{}
-	for _, f := range dns["forwarders"].([]any) {
+	var order []string
+	for _, f := range dns["servers"].([]any) {
 		f := f.(map[string]any)
-		nf[f["suffix"].(string)] = f["no_fallback"].(bool)
+		order = append(order, f["name"].(string))
+		names, _ := f["names"].([]any)
+		for _, n := range names {
+			nf[n.(string)] = f["no_fallback"] == true
+		}
 	}
-	if !nf["dev.patapouf.club"] || !nf["dmz.patapouf.club"] || nf["patapouf.club"] || !nf["zeetim.com"] {
-		t.Errorf("adm forwarders: %v", nf)
+	if !nf["dev.patapouf.club"] || !nf["dmz.patapouf.club"] || nf["patapouf.club"] || !nf["zeetim.com"] || !nf["insia.net"] {
+		t.Errorf("adm servers: %v", nf)
+	}
+	// The defaults first, in their order.
+	if strings.Join(order[:2], ",") != "cloudflare-dns.com,dns.quad9.net" {
+		t.Errorf("adm servers order: %v", order)
 	}
 	if !has("adm", `"hermes.insia.net"`) {
 		t.Error("static record missing")
@@ -168,11 +178,8 @@ func TestContent(t *testing.T) {
 	if a := dd["allow"].([]any); len(a) != 1 || a[0] != "10.0.40.2/32" {
 		t.Errorf("dmz-adm allow: %v", a)
 	}
-	if _, ok := dd["forwarders"]; ok {
+	if _, ok := dd["servers"]; ok {
 		t.Error("dmz-adm forwards")
-	}
-	if _, ok := dd["default_upstreams"]; ok {
-		t.Error("dmz-adm has upstreams")
 	}
 	// The admin endpoint stays local.
 	if !has("srv", `"listen": "localhost:2019"`) || has("srv", "remote") {
@@ -270,4 +277,25 @@ func writeCertPair(t *testing.T, dir string) {
 	}
 	write("fullchain.pem", "CERTIFICATE", der)
 	write("privkey.pem", "EC PRIVATE KEY", kder)
+}
+
+// TestAccessLog checks every server feeds the live access log, and that
+// the logging section only comes with an http app.
+func TestAccessLog(t *testing.T) {
+	c := load(t, "srv")
+	_, cfg := renderJSON(t, c)
+	servers := cfg["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)
+	for name, s := range servers {
+		logs, _ := s.(map[string]any)["logs"].(map[string]any)
+		if logs["default_logger_name"] != "ozone" {
+			t.Errorf("server %s logs: %v", name, logs)
+		}
+	}
+	if _, ok := cfg["logging"]; !ok {
+		t.Error("no logging section")
+	}
+	c.Sites = nil
+	if _, cfg := renderJSON(t, c); cfg["logging"] != nil {
+		t.Errorf("logging without an http app: %v", cfg["logging"])
+	}
 }

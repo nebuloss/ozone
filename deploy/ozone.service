@@ -12,17 +12,19 @@ Group=ozone
 # agent serves its zone after a reboot before anything is applied. With no
 # saved config it starts empty, admin API on localhost only.
 ExecStart=/usr/local/bin/ozone run --resume
-# /etc/ozone/config.yaml and the UI's /var/lib/ozone/managed.yaml are the
-# source of truth: after a restart, apply them if they changed (a no-op
-# otherwise). If they don't validate, the agent keeps running its last
-# config and `ozone check` says why.
+# The configuration (/etc/ozone/config.yaml and the database the web UI
+# edits, /var/lib/ozone/ozone.db) is the source of truth: after a restart,
+# apply it if it changed (a no-op otherwise). If it doesn't validate, the
+# agent keeps running its last config and `ozone check` says why.
 ExecStartPost=-/usr/local/bin/ozone apply
 TimeoutStopSec=10s
 Restart=on-failure
 RestartSec=2s
 
 # Caddy keeps its autosaved config under XDG_CONFIG_HOME and its storage
-# under XDG_DATA_HOME.
+# under XDG_DATA_HOME. /var/lib/ozone is shared with ozone-ui.service (same
+# user, same mode), which keeps the database there; the agent only reads
+# it, and /etc/ozone.
 Environment=XDG_CONFIG_HOME=/var/lib/ozone/config
 Environment=XDG_DATA_HOME=/var/lib/ozone/data
 StateDirectory=ozone
