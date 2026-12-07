@@ -438,3 +438,20 @@ func TestSiteRules(t *testing.T) {
 		t.Fatalf("%+v", d.Sites[0])
 	}
 }
+
+func TestDNSRateLimit(t *testing.T) {
+	s, _ := open(t)
+	ctx := context.Background()
+	d, _ := s.Data(ctx)
+	if d.DNS.RateLimit != DefaultDNSRateLimit {
+		t.Fatalf("default: %d", d.DNS.RateLimit)
+	}
+	for _, v := range []int{0, 5000} {
+		if err := update(t, s, func(tx *Tx) error { return tx.SetDNS(ctx, DNSSettings{Enabled: true, RateLimit: v}) }); err != nil {
+			t.Fatal(err)
+		}
+		if d, _ = s.Data(ctx); d.DNS.RateLimit != v {
+			t.Fatalf("set %d, read %d", v, d.DNS.RateLimit)
+		}
+	}
+}

@@ -51,9 +51,7 @@ func Agent(c *agentcfg.Config) ([]byte, error) {
 		"admin": obj{"listen": c.AdminListen, "origins": []string{c.AdminListen}, "config": obj{"persist": true}},
 		"apps":  apps,
 	}
-	if apps["http"] != nil {
-		cfg["logging"] = logging()
-	}
+	cfg["logging"] = logging(apps["http"] != nil)
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
@@ -61,25 +59,38 @@ func Agent(c *agentcfg.Config) ([]byte, error) {
 // http.log.access.<name>.
 const accessLogger = "ozone"
 
-// logging sends the access log (accessLogger) to caddy/accesslog's
-// writer, for the web UI's live view, and only there.
+// logging keeps the journal for what an operator reads there.
 //
-// "default" is spelled out only to exclude the access log from it, so
-// requests don't flood the journal. Caddy (v2.11 logging.go) provisions a
-// user-defined default log like its built-in one: no writer means stderr,
-// no encoder means the same production encoder (console on a terminal,
-// JSON otherwise), no level means INFO. Caddy's own logs and the DNS query
-// log therefore still reach stderr as before.
-func logging() obj {
-	name := "http.log.access." + accessLogger
-	return obj{"logs": obj{
-		"ozone_access": obj{
+// The access log (accessLogger) goes to caddy/accesslog's encoder, for
+// the web UI's live view, and only there: requests don't flood the journal.
+// The admin API's requests (the UI's checks and log follower, several a
+// second while a page is open) are kept to warnings and errors.
+//
+// "default" is spelled out only to exclude those. Caddy (v2.11
+// logging.go) provisions a user-defined default log like its built-in
+// one: no writer means stderr, no encoder means the same production
+// encoder (console on a terminal, JSON otherwise), no level means INFO.
+// Caddy's own logs and the DNS query log therefore still reach stderr as
+// before.
+func logging(http bool) obj {
+	logs := obj{
+		"admin": obj{"include": []string{"admin.api"}, "level": "WARN"},
+	}
+	exclude := []string{"admin.api"}
+	if http {
+		name := "http.log.access." + accessLogger
+		// The ozone encoder files each entry in the UI's ring itself and
+		// leaves nothing to write. Not the discard writer: Caddy skips
+		// the encoder of a log that discards.
+		logs["ozone_access"] = obj{
 			"writer":  obj{"output": "ozone"},
-			"encoder": obj{"format": "json"},
+			"encoder": obj{"format": "ozone"},
 			"include": []string{name},
-		},
-		"default": obj{"exclude": []string{name}},
-	}}
+		}
+		exclude = append(exclude, name)
+	}
+	logs["default"] = obj{"exclude": exclude}
+	return obj{"logs": logs}
 }
 
 // tag is the Caddy certificate tag of a named certificate.
@@ -251,19 +262,26 @@ func websocketProxy(s *agentcfg.Site) obj {
 	return h
 }
 
+// upstreamIdle is how many idle connections to one upstream are kept for
+// reuse. Caddy's default, 32, is below what a busy site has in flight:
+// past it every request opens a connection and closes it, and under load
+// the agent runs out of local ports (28,000 in TIME_WAIT, then 502s).
+const upstreamIdle = 1024
+
 func proxy(upstream string, insecure bool) obj {
-	h := obj{
+	t := obj{"protocol": "http", "keep_alive": obj{"max_idle_conns_per_host": upstreamIdle}}
+	if strings.HasPrefix(upstream, "https://") {
+		tlsCfg := obj{}
+		if insecure {
+			tlsCfg["insecure_skip_verify"] = true
+		}
+		t["tls"] = tlsCfg
+	}
+	return obj{
 		"handler":   "reverse_proxy",
 		"upstreams": []obj{{"dial": HostPort(upstream)}},
+		"transport": t,
 	}
-	if strings.HasPrefix(upstream, "https://") {
-		t := obj{}
-		if insecure {
-			t["insecure_skip_verify"] = true
-		}
-		h["transport"] = obj{"protocol": "http", "tls": t}
-	}
-	return h
 }
 
 // HostPort is the host:port an http(s) upstream URL dials. The URL must
@@ -298,6 +316,12 @@ func dnsApp(c *agentcfg.Config) obj {
 	sort.Slice(zones, func(i, j int) bool { return zones[i]["name"].(string) < zones[j]["name"].(string) })
 
 	app := obj{"listen": listen, "allow": prefixes(d.Allow), "zones": zones}
+	// zonedns: 0 is its default (200), a negative value no limit.
+	if d.RateLimit > 0 {
+		app["rate_limit"] = d.RateLimit
+	} else {
+		app["rate_limit"] = -1
+	}
 	if ip := netip.MustParseAddr(c.Address); ip.Is4() {
 		app["answer_ipv4"] = ip.String()
 	} else {

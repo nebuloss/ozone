@@ -295,7 +295,21 @@ func TestAccessLog(t *testing.T) {
 		t.Error("no logging section")
 	}
 	c.Sites = nil
-	if _, cfg := renderJSON(t, c); cfg["logging"] != nil {
-		t.Errorf("logging without an http app: %v", cfg["logging"])
+	_, cfg = renderJSON(t, c)
+	logs := cfg["logging"].(map[string]any)["logs"].(map[string]any)
+	if logs["ozone_access"] != nil || logs["admin"] == nil {
+		t.Errorf("logging without an http app: %v", logs)
+	}
+}
+
+func TestDNSRateLimit(t *testing.T) {
+	c := load(t, "srv")
+	for _, x := range []struct{ set, want int }{{200, 200}, {5000, 5000}, {0, -1}} {
+		c.DNS.RateLimit = x.set
+		_, cfg := renderJSON(t, c)
+		got := cfg["apps"].(map[string]any)["zonedns"].(map[string]any)["rate_limit"]
+		if got != float64(x.want) {
+			t.Errorf("rate limit %d: rendered %v, want %d", x.set, got, x.want)
+		}
 	}
 }

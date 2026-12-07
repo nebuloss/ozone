@@ -71,13 +71,15 @@ type serverJSON struct {
 }
 
 type dnsJSON struct {
-	Enabled bool              `json:"enabled"`
-	Listen  []string          `json:"listen"` // as set; empty: the agent's address
-	Allow   []string          `json:"allow"`
-	Zones   []zoneJSON        `json:"zones"`
-	Groups  []recordGroupJSON `json:"groups"`
-	Records []recordJSON      `json:"records"`
-	Servers []serverJSON      `json:"servers"`
+	Enabled bool     `json:"enabled"`
+	Listen  []string `json:"listen"` // as set; empty: the agent's address
+	Allow   []string `json:"allow"`
+	// RateLimit: queries a second per client; 0 is no limit.
+	RateLimit int               `json:"rate_limit"`
+	Zones     []zoneJSON        `json:"zones"`
+	Groups    []recordGroupJSON `json:"groups"`
+	Records   []recordJSON      `json:"records"`
+	Servers   []serverJSON      `json:"servers"`
 }
 
 func serverOf(x store.Server) serverJSON {
@@ -96,7 +98,7 @@ func serverOf(x store.Server) serverJSON {
 // records as set, and per zone the sites named under it.
 func dnsOf(d *store.Data, c *agentcfg.Config) dnsJSON {
 	out := dnsJSON{
-		Enabled: d.DNS.Enabled, Listen: list(d.DNS.Listen), Allow: list(d.DNS.Allow),
+		Enabled: d.DNS.Enabled, Listen: list(d.DNS.Listen), Allow: list(d.DNS.Allow), RateLimit: d.DNS.RateLimit,
 		Zones: []zoneJSON{}, Groups: []recordGroupJSON{}, Records: []recordJSON{}, Servers: []serverJSON{},
 	}
 	qtype := "A"
@@ -157,11 +159,24 @@ func (s *Server) putDNSSettings(w http.ResponseWriter, r *http.Request, se *sess
 		Enabled bool     `json:"enabled"`
 		Listen  []string `json:"listen"`
 		Allow   []string `json:"allow"`
+		// RateLimit is optional: absent, the current one is kept.
+		RateLimit *int `json:"rate_limit"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
 	set := store.DNSSettings{Enabled: in.Enabled, Listen: clean(in.Listen, strings.TrimSpace), Allow: clean(in.Allow, strings.TrimSpace)}
+	if in.RateLimit != nil {
+		if *in.RateLimit < 0 || *in.RateLimit > 1000000 {
+			writeError(w, http.StatusBadRequest, "the rate limit is queries a second per client, 0 for none")
+			return
+		}
+		set.RateLimit = *in.RateLimit
+	} else if d, err := s.cfg.Store.Data(r.Context()); err == nil {
+		set.RateLimit = d.DNS.RateLimit
+	} else {
+		set.RateLimit = store.DefaultDNSRateLimit
+	}
 	if _, err := s.change(r.Context(), func(tx *store.Tx) error { return tx.SetDNS(r.Context(), set) }, nil); err != nil {
 		changeError(w, err)
 		return

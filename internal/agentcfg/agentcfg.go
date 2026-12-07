@@ -129,6 +129,9 @@ type DNS struct {
 	Listen []string
 	// Allow lists the clients (address or CIDR) that may query.
 	Allow []string
+	// RateLimit is the queries a second each client may send; 0 is no
+	// limit.
+	RateLimit int
 	// Servers receive the names the agent doesn't own: by the most
 	// specific of their names, else the defaults (no names) in order.
 	Servers []Server
@@ -246,7 +249,7 @@ func Merge(f *File, d *store.Data) *Config {
 		c.Records = append(c.Records, Record{ID: r.ID, Group: groups[r.GroupID], Name: r.Name, Type: r.Type, Value: r.Value})
 	}
 	if d.DNS.Enabled {
-		c.DNS = &DNS{Listen: append([]string(nil), d.DNS.Listen...), Allow: append([]string(nil), d.DNS.Allow...)}
+		c.DNS = &DNS{Listen: append([]string(nil), d.DNS.Listen...), Allow: append([]string(nil), d.DNS.Allow...), RateLimit: d.DNS.RateLimit}
 		for _, x := range d.Servers {
 			srv := Server{
 				ID: x.ID, Name: x.Name, NoFallback: x.NoFallback, Position: x.Position,

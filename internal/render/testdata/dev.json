@@ -72,6 +72,12 @@
                       "handle": [
                         {
                           "handler": "reverse_proxy",
+                          "transport": {
+                            "keep_alive": {
+                              "max_idle_conns_per_host": 1024
+                            },
+                            "protocol": "http"
+                          },
                           "upstreams": [
                             {
                               "dial": "10.0.50.7:3000"
@@ -101,6 +107,12 @@
                       "handle": [
                         {
                           "handler": "reverse_proxy",
+                          "transport": {
+                            "keep_alive": {
+                              "max_idle_conns_per_host": 1024
+                            },
+                            "protocol": "http"
+                          },
                           "upstreams": [
                             {
                               "dial": "127.0.0.1:2080"
@@ -163,6 +175,7 @@
         "udp/10.0.50.1:53",
         "tcp/10.0.50.1:53"
       ],
+      "rate_limit": 200,
       "records": [
         {
           "name": "hermes.insia.net",
@@ -228,14 +241,21 @@
   },
   "logging": {
     "logs": {
+      "admin": {
+        "include": [
+          "admin.api"
+        ],
+        "level": "WARN"
+      },
       "default": {
         "exclude": [
+          "admin.api",
           "http.log.access.ozone"
         ]
       },
       "ozone_access": {
         "encoder": {
-          "format": "json"
+          "format": "ozone"
         },
         "include": [
           "http.log.access.ozone"

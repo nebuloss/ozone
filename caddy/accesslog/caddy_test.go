@@ -12,9 +12,20 @@ import (
 	_ "github.com/caddyserver/caddy/v2/modules/standard"
 )
 
-// TestCaddyFeedsWriter runs Caddy with the logging internal/render
-// writes and checks a request reaches the ring.
-func TestCaddyFeedsWriter(t *testing.T) {
+// TestCaddyFeedsRing runs Caddy with the logging internal/render writes
+// (the encoder), and with the one it wrote before (JSON to the writer,
+// still in configs saved by older versions), and checks a request
+// reaches the ring alike.
+func TestCaddyFeedsRing(t *testing.T) {
+	for name, sink := range map[string]string{
+		"encoder": `"writer": {"output": "ozone"}, "encoder": {"format": "ozone"}`,
+		"writer":  `"writer": {"output": "ozone"}, "encoder": {"format": "json"}`,
+	} {
+		t.Run(name, func(t *testing.T) { caddyFeedsRing(t, sink) })
+	}
+}
+
+func caddyFeedsRing(t *testing.T, sink string) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -24,14 +35,17 @@ func TestCaddyFeedsWriter(t *testing.T) {
 	cfg := `{
   "admin": {"disabled": true},
   "logging": {"logs": {
-    "ozone_access": {"writer": {"output": "ozone"}, "encoder": {"format": "json"}, "include": ["http.log.access.ozone"]},
+    "ozone_access": {` + sink + `, "include": ["http.log.access.ozone"]},
     "default": {"exclude": ["http.log.access.ozone"]}
   }},
   "apps": {"http": {"servers": {"test": {
     "listen": ["` + addr + `"],
     "automatic_https": {"disable": true},
     "logs": {"default_logger_name": "ozone"},
-    "routes": [{"handle": [{"handler": "static_response", "status_code": 418, "body": "teapot"}]}]
+    "routes": [
+      {"match": [{"path": ["/broken"]}], "handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": "127.0.0.1:1"}]}]},
+      {"handle": [{"handler": "static_response", "status_code": 418, "body": "teapot"}]}
+    ]
   }}}}
 }`
 	if err := caddy.Load([]byte(cfg), true); err != nil {
@@ -60,5 +74,18 @@ func TestCaddyFeedsWriter(t *testing.T) {
 		e.URI != "/brew?cup=1" || e.Proto != "HTTP/1.1" || e.TLS || e.Status != 418 || e.Size != 6 ||
 		e.UserAgent != "ozone-test" || e.Referer != "http://example/" || e.Time.IsZero() || time.Since(e.Time) > time.Minute {
 		t.Errorf("entry: %+v", e)
+	}
+
+	// A failed upstream: its 502 is kept. (Caddy logs why in its error
+	// log, not in the access log.)
+	before = p.Last
+	resp, err = http.Get("http://" + addr + "/broken")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	p = Since(context.Background(), before, 0, 5*time.Second)
+	if len(p.Entries) != 1 || p.Entries[0].Status != 502 {
+		t.Errorf("failed upstream: %+v", p.Entries)
 	}
 }

@@ -110,13 +110,14 @@ export type DNS = {
   enabled: boolean
   listen: string[]
   allow: string[]
+  rate_limit: number
   zones: { suffix: string; mode: ZoneMode; names: DNSName[] }[]
   groups: RecordGroup[]
   records: DNSRecord[]
   servers: DNSServer[]
 }
 
-export type DNSSettings = { enabled: boolean; listen: string[]; allow: string[] }
+export type DNSSettings = { enabled: boolean; listen: string[]; allow: string[]; /** queries a second per client; 0 is no limit */ rate_limit: number }
 
 export type Answer = {
   name: string

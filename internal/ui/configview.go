@@ -3,6 +3,7 @@ package ui
 import (
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -101,6 +102,11 @@ func (s *Server) configView(w http.ResponseWriter, r *http.Request, _ *session) 
 	}
 	add("DNS", "listen", join(listen), db(len(d.DNS.Listen) == 0), "Addresses DNS is served on, UDP and TCP port 53. Default: the agent's address.", "/settings/dns")
 	add("DNS", "allow", join(d.DNS.Allow), db(len(d.DNS.Allow) == 0), "Clients (address or CIDR) that may query.", "/settings/dns")
+	rl := "no limit"
+	if d.DNS.RateLimit > 0 {
+		rl = strconv.Itoa(d.DNS.RateLimit) + " queries/s per client"
+	}
+	add("DNS", "rate_limit", rl, db(d.DNS.RateLimit == store.DefaultDNSRateLimit), "Queries a second each client may send, with a burst of twice that; past it, REFUSED. A forwarding agent asks for a whole zone.", "/settings/dns")
 
 	for _, x := range d.Servers {
 		add("DNS servers", x.Name, serverSummary(x), "database",

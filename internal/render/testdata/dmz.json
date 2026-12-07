@@ -85,6 +85,12 @@
                       "handle": [
                         {
                           "handler": "reverse_proxy",
+                          "transport": {
+                            "keep_alive": {
+                              "max_idle_conns_per_host": 1024
+                            },
+                            "protocol": "http"
+                          },
                           "upstreams": [
                             {
                               "dial": "10.0.60.9:8790"
@@ -114,6 +120,12 @@
                       "handle": [
                         {
                           "handler": "reverse_proxy",
+                          "transport": {
+                            "keep_alive": {
+                              "max_idle_conns_per_host": 1024
+                            },
+                            "protocol": "http"
+                          },
                           "upstreams": [
                             {
                               "dial": "10.0.60.4:8081"
@@ -138,6 +150,12 @@
                       "handle": [
                         {
                           "handler": "reverse_proxy",
+                          "transport": {
+                            "keep_alive": {
+                              "max_idle_conns_per_host": 1024
+                            },
+                            "protocol": "http"
+                          },
                           "upstreams": [
                             {
                               "dial": "10.0.60.4:3001"
@@ -193,14 +211,21 @@
   },
   "logging": {
     "logs": {
+      "admin": {
+        "include": [
+          "admin.api"
+        ],
+        "level": "WARN"
+      },
       "default": {
         "exclude": [
+          "admin.api",
           "http.log.access.ozone"
         ]
       },
       "ozone_access": {
         "encoder": {
-          "format": "json"
+          "format": "ozone"
         },
         "include": [
           "http.log.access.ozone"

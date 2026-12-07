@@ -268,7 +268,13 @@ type DNSSettings struct {
 	Enabled bool
 	Listen  []string // empty: the agent's address
 	Allow   []string
+	// RateLimit is the queries a second each client may send, with a
+	// burst of twice that; 0 is no limit.
+	RateLimit int
 }
+
+// DefaultDNSRateLimit is the rate limit a new database starts with.
+const DefaultDNSRateLimit = 200
 
 // Zone is a suffix the sites are named under; Mode is authoritative,
 // explicit or none.
@@ -381,8 +387,8 @@ func (s *Store) Data(ctx context.Context) (*Data, error) {
 func readData(ctx context.Context, q querier) (*Data, error) {
 	d := &Data{}
 	var pp, listen, allow string
-	if err := q.QueryRowContext(ctx, `SELECT proxy_protocol, dns_enabled, dns_listen, dns_allow FROM settings WHERE id = 1`).
-		Scan(&pp, &d.DNS.Enabled, &listen, &allow); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT proxy_protocol, dns_enabled, dns_listen, dns_allow, dns_rate_limit FROM settings WHERE id = 1`).
+		Scan(&pp, &d.DNS.Enabled, &listen, &allow, &d.DNS.RateLimit); err != nil {
 		return nil, fmt.Errorf("settings: %w", err)
 	}
 	for _, x := range []struct {
@@ -631,8 +637,8 @@ func (t *Tx) SetProxyProtocol(ctx context.Context, sources []string) error {
 
 // SetDNS replaces the resolver's settings.
 func (t *Tx) SetDNS(ctx context.Context, d DNSSettings) error {
-	_, err := t.tx.ExecContext(ctx, `UPDATE settings SET dns_enabled = ?, dns_listen = ?, dns_allow = ? WHERE id = 1`,
-		d.Enabled, list(d.Listen), list(d.Allow))
+	_, err := t.tx.ExecContext(ctx, `UPDATE settings SET dns_enabled = ?, dns_listen = ?, dns_allow = ?, dns_rate_limit = ? WHERE id = 1`,
+		d.Enabled, list(d.Listen), list(d.Allow), max(d.RateLimit, 0))
 	return err
 }
 

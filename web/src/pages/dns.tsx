@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { api, type Answer, type DNSRecord, type DNSServer, type RecordGroup, type RecordInput, type ServerInput, type Upstream } from '../api'
+import { api, type Answer, type DNSRecord, type DNSSettings, type DNSServer, type RecordGroup, type RecordInput, type ServerInput, type Upstream } from '../api'
 import { Icon } from '../icons'
 import {
   Banner,
@@ -445,13 +445,13 @@ function RecordDialog({ record, groups, group, onClose }: { record: DNSRecord | 
 /** /settings/dns: whether the agent serves DNS, where, and to whom. */
 export function DNSSettingsPage() {
   const dns = useDNS()
-  const [form, setForm] = useState<{ enabled: boolean; listen: string[]; allow: string[] } | null>(null)
+  const [form, setForm] = useState<DNSSettings | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const snack = useSnack()
 
   useEffect(() => {
-    if (dns.data && !dns.stale && form === null) setForm({ enabled: dns.data.enabled, listen: dns.data.listen, allow: dns.data.allow })
+    if (dns.data && !dns.stale && form === null) setForm({ enabled: dns.data.enabled, listen: dns.data.listen, allow: dns.data.allow, rate_limit: dns.data.rate_limit })
   }, [dns.data, dns.stale, form])
 
   const submit = async (e: FormEvent) => {
@@ -504,6 +504,17 @@ export function DNSSettingsPage() {
             empty="Nobody: every query is refused."
             help="Clients (address or CIDR) that may query. Others are refused."
           />
+        </Card>
+        <Card>
+          <div className="max-w-[18rem]">
+            <Field
+              label="Queries a second per client"
+              type="number"
+              value={form.rate_limit === 0 ? '' : String(form.rate_limit)}
+              onChange={(v) => setForm((f) => f && { ...f, rate_limit: Math.max(0, Math.floor(Number(v) || 0)) })}
+              help="Past it, REFUSED, with a burst of twice that. Empty: no limit. Raise it for an agent that forwards a whole zone here."
+            />
+          </div>
         </Card>
         <div className="flex justify-end gap-2">
           <TextButton to="/settings">Cancel</TextButton>

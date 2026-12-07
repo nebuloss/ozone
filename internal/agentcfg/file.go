@@ -166,7 +166,7 @@ func (l *Legacy) Data() *store.Data {
 		d.Zones = append(d.Zones, store.Zone{Suffix: Name(z.Suffix), Mode: mode})
 	}
 	if l.DNS != nil {
-		d.DNS = store.DNSSettings{Enabled: true, Listen: nonEmpty(l.DNS.Listen), Allow: nonEmpty(l.DNS.Allow)}
+		d.DNS = store.DNSSettings{Enabled: true, Listen: nonEmpty(l.DNS.Listen), Allow: nonEmpty(l.DNS.Allow), RateLimit: store.DefaultDNSRateLimit}
 		used := map[string]bool{}
 		unique := func(name string) string {
 			n := name

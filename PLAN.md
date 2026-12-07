@@ -312,6 +312,42 @@ remote admin rendering are removed (they stay in git history, v0.2.0).
 | Staging in a namespace | `scripts/staging.sh` on dev-build and in CI: import, adm-agent forwarding to a lower agent; apply, DNS through the DNS servers (except, reject), HTTPS, redirects, both web UIs, reloads, renewal, restart, password recovery |
 | Staging on the real network | each new agent next to its NPM on a temporary address; every name tested with `dig @agent` and `curl --resolve`, from each zone, before the switch |
 
+### Load test (2026-12-07)
+
+`tools/loadtest/` drives an agent from dev-build: the test agent, CT 315,
+with 2 cores and 2 GiB like the NPMs, in front of an upstream on
+dev-build, over HTTPS.
+
+| Load | Result |
+|---|---|
+| small requests, 1 client | 3,900 req/s, p50 0.26 ms, p99 0.38 ms |
+| small requests, 64 clients | 30,000 req/s, p99 7.5 ms |
+| 1,024 clients at once | 20,000 req/s, no error |
+| a new TLS connection per request | 5,300 req/s |
+| slow upstream (50 ms), 512 in flight | 9,800 req/s, p50 51 ms: no queueing |
+| speed test, 6 parallel downloads / uploads | 29 / 28 Gbit/s |
+| DNS: a site's name, a record, a cached name | 220,000 queries/s, p99 0.75 ms |
+| DNS: a name forwarded to a server with names (never cached) | as fast as that server: 7,900/s to ZEETIM-DNS |
+
+Both cores are saturated at these rates, so the network, not the agent,
+is the limit at 1 or 2.5 Gbit/s. Following the live log (the Requests
+page open) costs about a tenth of the request rate, only while it is open.
+
+What the test changed:
+
+- **Connections to upstreams are kept and reused** (1,024 idle per
+  upstream, from Caddy's 32). Past 256 clients every request opened and
+  closed one, 28,000 sockets sat in TIME_WAIT and requests failed with
+  502.
+- **The access log is no longer encoded as JSON and parsed back**: a
+  Caddy log encoder files each request in the UI's ring directly. It was
+  a fifth of the CPU; now the rate is a quarter higher.
+- **The admin API's request log is kept to warnings**: the UI's checks
+  and log follower no longer fill the journal.
+- **The DNS rate limit per client is a setting** (Settings > DNS, 200 a
+  second by default, empty for none): an agent forwarding a whole zone
+  to another is one client to it.
+
 ## Migration, phase by phase
 
 Each phase ends with every site and name tested from every zone, and can
