@@ -88,45 +88,53 @@ function useOverview() {
   return useLoad<OverviewData>(() => api.overview(), [], READS.overview)
 }
 
-function Header({ title, subtitle, onChange }: { title: string; subtitle: string; onChange?: () => void }) {
+/**
+ * Saving applies at once, so this is for one case only: the agent runs
+ * something other than what is saved (it restarted with an older
+ * configuration, or Caddy was changed by hand). Shown only then.
+ */
+export function ApplySaved({ onDone }: { onDone?: () => void }) {
   const snack = useSnack()
   const [busy, setBusy] = useState(false)
   return (
-    <PageHeader
-      title={title}
-      subtitle={subtitle}
-      actions={
-        <>
-          <FilledButton
-            icon="forward"
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true)
-              try {
-                await api.apply()
-                snack('Configuration applied.')
-                onChange?.()
-              } catch (e) {
-                snack(e instanceof Error ? e.message : String(e), 'error')
-              } finally {
-                setBusy(false)
-              }
-            }}
-          >
-            Apply again
-          </FilledButton>
-        </>
-      }
-    />
+    <FilledButton
+      icon="forward"
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true)
+        try {
+          await api.apply()
+          snack('The saved configuration is applied.')
+          onDone?.()
+        } catch (e) {
+          snack(e instanceof Error ? e.message : String(e), 'error')
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      {busy ? 'Applying…' : 'Apply the saved configuration'}
+    </FilledButton>
   )
 }
 
 export function Overview({ onChange }: { onChange: () => void }) {
   const { data, error, loading } = useOverview()
   const problems = data?.groups.filter((g) => g.state === 'fail') ?? []
+  const drifted = problems.some((g) => g.kind === 'agent' && g.checks.some((c) => c.state === 'fail' && c.detail.includes("isn't applied")))
   return (
     <>
-      <Header title="Summary" subtitle="What the agent serves right now, checked from the agent itself." onChange={onChange} />
+      <PageHeader title="Summary" subtitle="What the agent serves right now, checked from the agent itself." />
+      {drifted && (
+        <Banner tone="warn" className="mb-6">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="min-w-0 flex-1">
+              The agent runs a different configuration from the one saved here: it restarted with an older one, or was changed by hand.
+            </span>
+            <ApplySaved onDone={onChange} />
+          </div>
+        </Banner>
+      )}
       {error && <Banner tone="error" className="mb-6">{error}</Banner>}
       {loading && !data && <Spinner label="Running the checks" />}
       {data && (

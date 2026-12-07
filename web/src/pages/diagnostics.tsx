@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { api, type Diagnostics } from '../api'
-import { Banner, Card, CardTitle, Chip, PageHeader, Spinner, TonalButton, useLive, useLoad, useSnack } from '../kit'
+import { Banner, Card, CardTitle, Chip, PageHeader, Spinner, TonalButton, useLive, useLoad } from '../kit'
 import { TOPICS } from '../live'
+import { ApplySaved } from './overview'
 
 /*
  * Diagnostics, after claudication's: not what the agent serves (every other
@@ -79,30 +80,6 @@ const RESULTS: Record<string, { label: string; bad?: boolean }> = {
   rejected: { label: 'Answer rejected', bad: true },
 }
 
-function ApplyButton() {
-  const snack = useSnack()
-  const [busy, setBusy] = useState(false)
-  return (
-    <TonalButton
-      icon="forward"
-      disabled={busy}
-      onClick={async () => {
-        setBusy(true)
-        try {
-          await api.apply()
-          snack('Configuration applied.')
-        } catch (e) {
-          snack(e instanceof Error ? e.message : String(e), 'error')
-        } finally {
-          setBusy(false)
-        }
-      }}
-    >
-      Apply again
-    </TonalButton>
-  )
-}
-
 function CheckNow({ running }: { running: boolean }) {
   const [busy, setBusy] = useState(false)
   return (
@@ -155,7 +132,7 @@ export function DiagnosticsPage() {
           description="The Caddy process that serves the sites and answers DNS."
           aside={
             data.applied === false ? (
-              <ApplyButton />
+              <ApplySaved />
             ) : data.applied ? (
               <Chip tone="ok">runs the saved configuration</Chip>
             ) : undefined
@@ -165,7 +142,7 @@ export function DiagnosticsPage() {
         </CardTitle>
         {data.applied === false && (
           <Banner tone="warn" className="mb-4">
-            The agent runs another configuration than the one saved here: apply it again.
+            The agent runs a different configuration from the one saved here: it restarted with an older one, or was changed by hand.
           </Banner>
         )}
         {a ? (

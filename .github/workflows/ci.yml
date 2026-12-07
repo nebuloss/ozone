@@ -34,8 +34,15 @@ jobs:
         run: make typecheck
 
       # gofmt, go vet and go test -race, without rewriting anything.
+      # What failed is also raised as annotations, which the run's summary
+      # shows without opening the log.
       - name: Verify
-        run: make verify
+        run: |
+          set -o pipefail
+          make verify 2>&1 | tee /tmp/verify.log || {
+            grep -E '^(--- FAIL|FAIL|panic:|not gofmt|vet:| *[^ ]+\.go:[0-9]+)' /tmp/verify.log | head -40 | sed 's/^/::error::/'
+            exit 1
+          }
 
       - name: Build
         run: make build

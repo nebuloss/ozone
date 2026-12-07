@@ -127,14 +127,9 @@ function Shell({ session, onSignedOut }: { session: Session; onSignedOut: () => 
   // Every screen reads afresh when it mounts, so a change needs no relay.
   const changed = useCallback(() => {}, [])
 
-  // The tab's title: the page, short enough to read in a tab. A site's
-  // name is cut to its first label, the section is left out under an item,
-  // and the agent ends it so tabs on several agents tell apart.
   useEffect(() => {
-    const crumbs = trailOf(path).slice(1).map((c) => c.label.split('.')[0]!)
-    const page = crumbs.length > 2 ? crumbs.slice(-2).reverse().join(' · ') : (crumbs.at(-1) ?? 'Overview')
-    document.title = `${page} · ${session.agent?.name ?? 'ozone'}`
-  }, [path, session.agent])
+    document.title = `ozone / ${session.agent?.name ?? 'agent'}`
+  }, [session.agent])
 
   const signOut = async () => {
     try {

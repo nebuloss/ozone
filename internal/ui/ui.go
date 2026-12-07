@@ -185,6 +185,10 @@ func (s *Server) frontend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+	// Browsers ask for /favicon.ico whatever the page links: the same mark.
+	if name == "favicon.ico" {
+		name = "favicon.svg"
+	}
 	if name != "" && name != "index.html" {
 		if b, err := fs.ReadFile(s.web, name); err == nil {
 			if ct := mime.TypeByExtension(path.Ext(name)); ct != "" {
