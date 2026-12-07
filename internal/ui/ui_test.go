@@ -401,6 +401,20 @@ func TestPasswdFromShellEndsSessions(t *testing.T) {
 	if code, _ := f.do("POST", "/api/login", map[string]string{"user": "root", "password": "set from the shell"}, nil); code != http.StatusOK {
 		t.Fatalf("new account: %d", code)
 	}
+
+	// A login right after `ozone passwd`, before the database watch has
+	// noticed: the watch, coming late, must not end it.
+	hash, _ = HashPassword("set again from the shell")
+	if err := f.db.SetAdmin(context.Background(), "root", hash); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := f.do("POST", "/api/login", map[string]string{"user": "root", "password": "set again from the shell"}, nil); code != http.StatusOK {
+		t.Fatalf("login after passwd: %d", code)
+	}
+	f.srv.accountChanged(context.Background())
+	if code, _ := f.do("GET", "/api/sites", nil, nil); code != http.StatusOK {
+		t.Fatalf("the late watch ended the new login: %d", code)
+	}
 }
 
 func TestCSRFAndContentType(t *testing.T) {

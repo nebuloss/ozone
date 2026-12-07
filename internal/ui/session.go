@@ -118,6 +118,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "Wrong password.")
 		return
 	}
+	// The password just checked is the account's now: a database watch
+	// running late must not take this login for a change and end it.
+	s.hashMu.Lock()
+	s.hash = a.Hash
+	s.hashMu.Unlock()
 	s.cfg.Logger.Info("login", "user", a.User, "client", client)
 	s.startSession(w, r, a.User)
 }
