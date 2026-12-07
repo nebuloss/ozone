@@ -54,7 +54,11 @@ jobs:
       - name: Staging run
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          scripts/staging.sh
+          set -o pipefail
+          scripts/staging.sh 2>&1 | tee /tmp/staging.log || {
+            grep -E -A3 '^  FAIL' /tmp/staging.log | head -40 | sed 's/^/::error::/'
+            exit 1
+          }
 
       # The same source and VERSION must give the same bytes, with or without
       # .git, or a published binary cannot be checked against its tag.
