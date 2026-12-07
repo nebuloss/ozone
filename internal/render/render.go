@@ -173,20 +173,82 @@ func redirect(hosts []string, location string) obj {
 	}
 }
 
-// siteRoutes proxies to the site's upstream, websocket upgrades first when
-// they go elsewhere.
+// NPM's "Block common exploits" (its block-exploits.conf), as two
+// patterns: requests whose query string or user agent match are refused
+// with 403. The query is matched as sent, still URL-encoded, as nginx's
+// $query_string is.
+const (
+	exploitQuery = `union.*select.*\(|union.*all.*select.*|concat.*\(` + // SQL injection
+		`|[a-zA-Z0-9_]=http://|[a-zA-Z0-9_]=(\.\.//?)+|[a-zA-Z0-9_]=/([a-z0-9_.]//?)+` + // file injection
+		`|(<|%3C).*script.*(>|%3E)|GLOBALS(=|\[|%[0-9A-Z]{0,2})|_REQUEST(=|\[|%[0-9A-Z]{0,2})` + // common exploits
+		`|proc/self/environ|mosConfig_[a-zA-Z_]{1,21}(=|%3D)|base64_(en|de)code\(.*\)` +
+		`|\b(ultram|unicauca|valium|viagra|vicodin|xanax|ypxaieo)\b` + // spam
+		`|\b(erections|hoodia|huronriveracres|impotence|levitra|libido)\b` +
+		`|\b(ambien|blue\spill|cialis|cocaine|ejaculation|erectile)\b` +
+		`|\b(lipitor|phentermin|pro[sz]ac|sandyauer|tramadol|troyhamby)\b`
+	exploitAgent = `Indy Library|libwww-perl|GetRight|GetWeb!|Go!Zilla|Download Demon|Go-Ahead-Got-It|TurnitinBot|GrabNet`
+)
+
+// siteRoutes is a site's handling, in order: exploit probes refused, the
+// body capped, exact paths redirected, then the upstream, websocket
+// upgrades first when they go elsewhere.
 func siteRoutes(s *agentcfg.Site) []obj {
 	var out []obj
+	if s.BlockExploits {
+		out = append(out, obj{
+			"match": []obj{
+				{"vars_regexp": obj{"{http.request.uri.query}": obj{"name": "exploit", "pattern": exploitQuery}}},
+				{"header_regexp": obj{"User-Agent": obj{"name": "agent", "pattern": exploitAgent}}},
+			},
+			"handle":   []obj{{"handler": "static_response", "status_code": 403}},
+			"terminal": true,
+		})
+	}
+	if s.MaxBodyMB > 0 {
+		out = append(out, obj{"handle": []obj{{"handler": "request_body", "max_size": int64(s.MaxBodyMB) << 20}}})
+	}
+	for _, r := range s.Redirects {
+		code := r.Code
+		if code == 0 {
+			code = 302
+		}
+		out = append(out, obj{
+			"match": []obj{{"path": []string{r.Path}}},
+			"handle": []obj{{
+				"handler":     "static_response",
+				"status_code": code,
+				"headers":     obj{"Location": []string{r.To}},
+			}},
+			"terminal": true,
+		})
+	}
 	if s.WebsocketUpstream != "" {
 		out = append(out, obj{
 			"match": []obj{{"header": obj{
 				"Connection": []string{"*Upgrade*"},
 				"Upgrade":    []string{"websocket"},
 			}}},
-			"handle": []obj{proxy(s.WebsocketUpstream, false)},
+			"handle": []obj{websocketProxy(s)},
 		})
 	}
 	return append(out, obj{"handle": []obj{proxy(s.Upstream, s.TLSInsecureUpstream)}})
+}
+
+// websocketProxy proxies upgrades to the websocket upstream. With the
+// fallback, an error from it (a tunnel refusing a stranger) is replaced by
+// the main upstream's page, sent as 404: nginx's proxy_intercept_errors
+// with error_page =404, as cdn had it behind NPM.
+func websocketProxy(s *agentcfg.Site) obj {
+	h := proxy(s.WebsocketUpstream, false)
+	if s.WebsocketFallback {
+		page := proxy(s.Upstream, s.TLSInsecureUpstream)
+		page["handle_response"] = []obj{{"routes": []obj{{"handle": []obj{{"handler": "copy_response", "status_code": 404}}}}}}
+		h["handle_response"] = []obj{{
+			"match":  obj{"status_code": []int{4, 5}},
+			"routes": []obj{{"handle": []obj{page}}},
+		}}
+	}
+	return h
 }
 
 func proxy(upstream string, insecure bool) obj {

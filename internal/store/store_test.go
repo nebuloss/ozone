@@ -412,3 +412,29 @@ func (s *Store) mustData(t *testing.T) *Data {
 	}
 	return d
 }
+
+func TestSiteRules(t *testing.T) {
+	s, _ := open(t)
+	ctx := context.Background()
+	x := Site{Name: "a.example.org", Upstream: "http://10.0.0.1:80", BlockExploits: true, MaxBodyMB: 20,
+		Redirects: []Redirect{{Path: "/", To: "/mcp", Code: 301}}}
+	if err := update(t, s, func(tx *Tx) error { return tx.AddSite(ctx, x) }); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.Data(ctx)
+	if err != nil || len(d.Sites) != 1 {
+		t.Fatal(d, err)
+	}
+	got := d.Sites[0]
+	if !got.BlockExploits || got.MaxBodyMB != 20 || len(got.Redirects) != 1 || got.Redirects[0] != x.Redirects[0] {
+		t.Fatalf("%+v", got)
+	}
+	x.Redirects, x.BlockExploits = nil, false
+	if err := update(t, s, func(tx *Tx) error { return tx.UpdateSite(ctx, x.Name, x) }); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = s.Data(ctx)
+	if d.Sites[0].Redirects != nil || d.Sites[0].BlockExploits {
+		t.Fatalf("%+v", d.Sites[0])
+	}
+}

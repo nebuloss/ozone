@@ -320,6 +320,26 @@ type Site struct {
 	WebsocketUpstream   string
 	TLSInsecureUpstream bool
 	ShortName           bool
+	// BlockExploits refuses requests that look like common exploit
+	// probes, as NPM's "Block common exploits".
+	BlockExploits bool
+	// MaxBodyMB caps a request's body; 0 is no limit.
+	MaxBodyMB int
+	// Redirects send exact paths elsewhere, before the upstream is asked.
+	Redirects []Redirect
+	// WebsocketFallback answers the websocket upstream's errors with the
+	// main upstream's page, as a 404.
+	WebsocketFallback bool
+}
+
+// Redirect sends one exact path of a site elsewhere.
+type Redirect struct {
+	// Path is the exact path redirected, e.g. "/".
+	Path string `json:"path" yaml:"path"`
+	// To is where to: a path on the same site, or a URL.
+	To string `json:"to" yaml:"to"`
+	// Code is the HTTP status: 301, 302, 307 or 308. 0 is 302.
+	Code int `json:"code,omitempty" yaml:"code,omitempty"`
 }
 
 // Data is everything the database holds but the account, as of one
@@ -468,15 +488,23 @@ func readData(ctx context.Context, q querier) (*Data, error) {
 		return nil, err
 	}
 
-	rows, err = q.QueryContext(ctx, `SELECT name, upstream, certificate, websocket_upstream, tls_insecure_upstream, short_name FROM sites ORDER BY name`)
+	rows, err = q.QueryContext(ctx, `SELECT name, upstream, certificate, websocket_upstream, tls_insecure_upstream, short_name, block_exploits, max_body_mb, redirects, websocket_fallback FROM sites ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		var x Site
-		if err := rows.Scan(&x.Name, &x.Upstream, &x.Certificate, &x.WebsocketUpstream, &x.TLSInsecureUpstream, &x.ShortName); err != nil {
+		var redirects string
+		if err := rows.Scan(&x.Name, &x.Upstream, &x.Certificate, &x.WebsocketUpstream, &x.TLSInsecureUpstream, &x.ShortName, &x.BlockExploits, &x.MaxBodyMB, &redirects, &x.WebsocketFallback); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if err := json.Unmarshal([]byte(redirects), &x.Redirects); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("site %s: stored redirects: %w", x.Name, err)
+		}
+		if len(x.Redirects) == 0 {
+			x.Redirects = nil
 		}
 		d.Sites = append(d.Sites, x)
 	}
@@ -498,6 +526,15 @@ func closeRows(rows *sql.Rows) error {
 func list(v []string) string {
 	if v == nil {
 		v = []string{}
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// redirectsJSON is a site's redirects as stored: a JSON array, never null.
+func redirectsJSON(v []Redirect) string {
+	if v == nil {
+		v = []Redirect{}
 	}
 	b, _ := json.Marshal(v)
 	return string(b)
@@ -765,15 +802,15 @@ func (t *Tx) DeleteRecord(ctx context.Context, id int64) error {
 
 // AddSite adds a site.
 func (t *Tx) AddSite(ctx context.Context, x Site) error {
-	_, err := t.tx.ExecContext(ctx, `INSERT INTO sites (name, upstream, certificate, websocket_upstream, tls_insecure_upstream, short_name) VALUES (?, ?, ?, ?, ?, ?)`,
-		x.Name, x.Upstream, x.Certificate, x.WebsocketUpstream, x.TLSInsecureUpstream, x.ShortName)
+	_, err := t.tx.ExecContext(ctx, `INSERT INTO sites (name, upstream, certificate, websocket_upstream, tls_insecure_upstream, short_name, block_exploits, max_body_mb, redirects, websocket_fallback) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		x.Name, x.Upstream, x.Certificate, x.WebsocketUpstream, x.TLSInsecureUpstream, x.ShortName, x.BlockExploits, x.MaxBodyMB, redirectsJSON(x.Redirects), x.WebsocketFallback)
 	return constraint(err, "site "+x.Name)
 }
 
 // UpdateSite replaces the site called name (renaming it if x says so).
 func (t *Tx) UpdateSite(ctx context.Context, name string, x Site) error {
-	res, err := t.tx.ExecContext(ctx, `UPDATE sites SET name = ?, upstream = ?, certificate = ?, websocket_upstream = ?, tls_insecure_upstream = ?, short_name = ? WHERE name = ?`,
-		x.Name, x.Upstream, x.Certificate, x.WebsocketUpstream, x.TLSInsecureUpstream, x.ShortName, name)
+	res, err := t.tx.ExecContext(ctx, `UPDATE sites SET name = ?, upstream = ?, certificate = ?, websocket_upstream = ?, tls_insecure_upstream = ?, short_name = ?, block_exploits = ?, max_body_mb = ?, redirects = ?, websocket_fallback = ? WHERE name = ?`,
+		x.Name, x.Upstream, x.Certificate, x.WebsocketUpstream, x.TLSInsecureUpstream, x.ShortName, x.BlockExploits, x.MaxBodyMB, redirectsJSON(x.Redirects), x.WebsocketFallback, name)
 	if err = constraint(err, "site "+x.Name); err != nil {
 		return err
 	}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { api, type Cert, type Group, type Site, type SiteInput } from '../api'
+import { api, type Cert, type Group, type Redirect, type Site, type SiteInput } from '../api'
 import { Icon, type IconName } from '../icons'
 import {
   Banner,
@@ -118,6 +118,13 @@ export function Sites({ filter, onChange }: { filter: 'all' | 'https' | 'http'; 
                       {s.problem && <Chip tone="bad">{s.problem}</Chip>}
                       {s.short_name && <Chip>also http://{shortName(s.name)}/</Chip>}
                       {s.tls_insecure_upstream && <Chip tone="warn">upstream certificate not verified</Chip>}
+                      {s.block_exploits && <Chip>blocks exploits</Chip>}
+                      {s.max_body_mb > 0 && <Chip>uploads ≤ {s.max_body_mb} MiB</Chip>}
+                      {(s.redirects ?? []).length > 0 && (
+                        <Chip title={s.redirects.map((r) => `${r.path} → ${r.to}`).join('\n')}>
+                          {s.redirects.length} redirect{s.redirects.length === 1 ? '' : 's'}
+                        </Chip>
+                      )}
                     </>
                   }
                   actions={
@@ -137,7 +144,57 @@ export function Sites({ filter, onChange }: { filter: 'all' | 'https' | 'http'; 
   )
 }
 
-const blank: SiteInput = { name: '', upstream: '', certificate: '', websocket_upstream: '', tls_insecure_upstream: false, short_name: false }
+const blank: SiteInput = {
+  name: '',
+  upstream: '',
+  certificate: '',
+  websocket_upstream: '',
+  tls_insecure_upstream: false,
+  short_name: false,
+  block_exploits: false,
+  max_body_mb: 0,
+  redirects: [],
+  websocket_fallback: false,
+}
+
+/** Exact paths sent elsewhere, a row each: from, to, and how. */
+function RedirectsField({ value, onChange }: { value: Redirect[]; onChange: (v: Redirect[]) => void }) {
+  const set = (i: number, r: Partial<Redirect>) => onChange(value.map((x, j) => (j === i ? { ...x, ...r } : x)))
+  const input =
+    'h-10 min-w-0 rounded-[var(--radius-md3-xs)] border border-outline-variant bg-surface-highest px-3 font-mono text-sm text-on-surface outline-none placeholder:font-sans placeholder:text-on-surface-variant focus:border-2 focus:border-primary focus:px-[11px]'
+  return (
+    <div>
+      <h4 className="m-0 text-sm font-medium text-on-surface">Redirects</h4>
+      <p className="mt-1 mb-3 text-sm text-on-surface-variant">An exact path sent elsewhere before the upstream is asked, e.g. / to /mcp.</p>
+      <div className="grid gap-2">
+        {value.map((r, i) => (
+          <div key={i} className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1.5fr)_8.5rem_auto] items-center gap-2">
+            <input className={input} value={r.path} onChange={(e) => set(i, { path: e.target.value })} placeholder="/" aria-label="Path" spellCheck={false} />
+            <Icon name="forward" className="size-5 text-on-surface-variant" />
+            <input className={input} value={r.to} onChange={(e) => set(i, { to: e.target.value })} placeholder="/mcp or https://…" aria-label="To" spellCheck={false} />
+            <select
+              className="h-10 cursor-pointer rounded-[var(--radius-md3-xs)] border border-outline-variant bg-surface-highest px-2 text-sm text-on-surface"
+              value={r.code ?? 302}
+              onChange={(e) => set(i, { code: Number(e.target.value) })}
+              aria-label="Kind"
+            >
+              <option value={301}>301 permanent</option>
+              <option value={302}>302 temporary</option>
+              <option value={308}>308 permanent, same method</option>
+              <option value={307}>307 temporary, same method</option>
+            </select>
+            <IconButton icon="close" label="Remove this redirect" onClick={() => onChange(value.filter((_, j) => j !== i))} />
+          </div>
+        ))}
+      </div>
+      <div className="mt-2">
+        <TonalButton icon="add" onClick={() => onChange([...value, { path: '', to: '', code: 302 }])}>
+          Add a redirect
+        </TonalButton>
+      </div>
+    </div>
+  )
+}
 
 /** The certificate picker: NPM's drop-down, as cards that say what each
  * certificate covers, until when, and whether it fits the name typed. */
@@ -307,8 +364,8 @@ export function SitePage({ name, onChange }: { name?: string; onChange: () => vo
 
   useEffect(() => {
     if (!existing.data || existing.stale) return
-    const { name, upstream, certificate, websocket_upstream, tls_insecure_upstream, short_name } = existing.data
-    const fresh = { name, upstream, certificate, websocket_upstream, tls_insecure_upstream, short_name }
+    const { name, upstream, certificate, websocket_upstream, tls_insecure_upstream, short_name, block_exploits, max_body_mb, redirects, websocket_fallback } = existing.data
+    const fresh = { name, upstream, certificate, websocket_upstream, tls_insecure_upstream, short_name, block_exploits, max_body_mb, redirects: redirects ?? [], websocket_fallback }
     setSaved(fresh)
     // What is being typed is never overwritten.
     setForm((f) => (JSON.stringify(f) === JSON.stringify(saved) ? fresh : f))
@@ -424,6 +481,24 @@ export function SitePage({ name, onChange }: { name?: string; onChange: () => vo
               checked={form.short_name}
               onChange={set('short_name')}
             />
+            <Switch
+              label="Block common exploits"
+              description="Refuses SQL or file injection attempts in the query string, and known attack tools, with 403: NPM's switch of the same name."
+              checked={form.block_exploits}
+              onChange={set('block_exploits')}
+            />
+          </div>
+          <div className="mt-4 max-w-[16rem]">
+            <Field
+              label="Largest upload, in MiB"
+              type="number"
+              value={form.max_body_mb === 0 ? '' : String(form.max_body_mb)}
+              onChange={(v) => set('max_body_mb')(Math.max(0, Math.floor(Number(v) || 0)))}
+              help="Empty: no limit. Larger requests get 413."
+            />
+          </div>
+          <div className="mb-5">
+            <RedirectsField value={form.redirects} onChange={set('redirects')} />
           </div>
           <div className="mt-4">
             <Field
@@ -433,6 +508,14 @@ export function SitePage({ name, onChange }: { name?: string; onChange: () => vo
               mono
               help="Requests that upgrade to a websocket go there instead of the upstream above."
             />
+            {form.websocket_upstream.trim() !== '' && (
+              <Switch
+                label="Hide the websocket upstream's errors"
+                description="When it refuses a request, the site's own page is sent instead, as 404: a tunnel behind it shows nothing to a stranger."
+                checked={form.websocket_fallback}
+                onChange={set('websocket_fallback')}
+              />
+            )}
           </div>
         </Card>
         {s?.cert && (

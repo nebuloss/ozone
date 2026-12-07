@@ -37,14 +37,23 @@ export type Site = {
   websocket_upstream: string
   tls_insecure_upstream: boolean
   short_name: boolean
+  block_exploits: boolean
+  /** The largest request body, in MiB; 0 is no limit. */
+  max_body_mb: number
+  redirects: Redirect[]
+  /** The websocket upstream's errors answered with the site's page, as 404. */
+  websocket_fallback: boolean
   https: boolean
   cert?: Cert
   problem?: string
 }
 
+/** An exact path of a site sent elsewhere. */
+export type Redirect = { path: string; to: string; code?: number }
+
 export type SiteInput = Pick<
   Site,
-  'name' | 'upstream' | 'certificate' | 'websocket_upstream' | 'tls_insecure_upstream' | 'short_name'
+  'name' | 'upstream' | 'certificate' | 'websocket_upstream' | 'tls_insecure_upstream' | 'short_name' | 'block_exploits' | 'max_body_mb' | 'redirects' | 'websocket_fallback'
 >
 
 export type CheckState = 'ok' | 'fail' | 'info'

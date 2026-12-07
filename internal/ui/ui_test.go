@@ -1038,3 +1038,27 @@ func TestDiagnostics(t *testing.T) {
 		t.Fatalf("diagnostics: %+v", d)
 	}
 }
+
+func TestSiteRulesThroughAPI(t *testing.T) {
+	f := newFixture(t)
+	f.login()
+	in := newSite("mcp.dev.example.org", "http://10.0.50.96:8090", "dev")
+	in.BlockExploits, in.MaxBodyMB = true, 20
+	in.Redirects = []store.Redirect{{Path: "/", To: "/mcp", Code: 301}, {Path: " ", To: ""}}
+	if code, body := f.do("POST", "/api/sites", in, nil); code != http.StatusCreated && code != http.StatusOK {
+		t.Fatalf("create: %d %s", code, body)
+	}
+	s := f.lastApplied().Site("mcp.dev.example.org")
+	if s == nil || !s.BlockExploits || s.MaxBodyMB != 20 || len(s.Redirects) != 1 || s.Redirects[0].To != "/mcp" {
+		t.Fatalf("applied: %+v", s)
+	}
+	var one siteJSON
+	f.do("GET", "/api/sites/mcp.dev.example.org", nil, &one)
+	if !one.BlockExploits || one.MaxBodyMB != 20 || len(one.Redirects) != 1 {
+		t.Fatalf("read back: %+v", one)
+	}
+	in.Redirects = []store.Redirect{{Path: "mcp", To: "/x"}}
+	if code, body := f.do("PUT", "/api/sites/mcp.dev.example.org", in, nil); code != http.StatusBadRequest && code != http.StatusUnprocessableEntity {
+		t.Fatalf("bad redirect accepted: %d %s", code, body)
+	}
+}

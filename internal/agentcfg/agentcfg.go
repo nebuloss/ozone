@@ -189,6 +189,17 @@ type Site struct {
 	WebsocketUpstream string `yaml:"websocket_upstream,omitempty"`
 	// ShortName also answers http://<first label>/ with a redirect.
 	ShortName bool `yaml:"short_name,omitempty"`
+	// BlockExploits refuses requests that look like exploit probes (SQL
+	// or file injection in the query, known attack tools), as NPM did.
+	BlockExploits bool `yaml:"block_exploits,omitempty"`
+	// MaxBodyMB caps a request's body, in MiB; 0 is no limit.
+	MaxBodyMB int `yaml:"max_body_mb,omitempty"`
+	// Redirects send exact paths elsewhere before the upstream is asked.
+	Redirects []store.Redirect `yaml:"redirects,omitempty"`
+	// WebsocketFallback: when the websocket upstream answers an error,
+	// the main upstream's page is sent instead, as a 404, so a tunnel
+	// behind it shows nothing but the site.
+	WebsocketFallback bool `yaml:"websocket_fallback,omitempty"`
 	// ui is set on the site the ui section adds.
 	ui bool
 }
@@ -251,6 +262,7 @@ func Merge(f *File, d *store.Data) *Config {
 		c.Sites = append(c.Sites, &Site{
 			Name: x.Name, Upstream: x.Upstream, Certificate: x.Certificate,
 			WebsocketUpstream: x.WebsocketUpstream, TLSInsecureUpstream: x.TLSInsecureUpstream, ShortName: x.ShortName,
+			BlockExploits: x.BlockExploits, MaxBodyMB: x.MaxBodyMB, Redirects: x.Redirects, WebsocketFallback: x.WebsocketFallback,
 		})
 	}
 	c.normalize()
@@ -478,8 +490,42 @@ func (c *Config) Validate() error {
 		if s.TLSInsecureUpstream && !strings.HasPrefix(s.Upstream, "https://") {
 			bad("%s: tls_insecure_upstream needs an https upstream", where)
 		}
+		if s.WebsocketFallback && s.WebsocketUpstream == "" {
+			bad("%s: websocket_fallback needs a websocket_upstream", where)
+		}
+		if s.MaxBodyMB < 0 || s.MaxBodyMB > 1<<20 {
+			bad("%s: max_body_mb must be between 0 (no limit) and %d", where, 1<<20)
+		}
+		paths := map[string]bool{}
+		for _, r := range s.Redirects {
+			switch {
+			case !strings.HasPrefix(r.Path, "/") || strings.ContainsAny(r.Path, " ?#*"):
+				bad("%s: redirect %q: the path must start with / and be exact (no query, no wildcard)", where, r.Path)
+			case paths[r.Path]:
+				bad("%s: redirect %q: listed twice", where, r.Path)
+			case !validRedirectTarget(r.To):
+				bad("%s: redirect %s: %q is neither a path starting with / nor an http(s) URL", where, r.Path, r.To)
+			case r.Code != 0 && r.Code != 301 && r.Code != 302 && r.Code != 307 && r.Code != 308:
+				bad("%s: redirect %s: code %d is not 301, 302, 307 or 308", where, r.Path, r.Code)
+			case r.To == r.Path:
+				bad("%s: redirect %s: redirects to itself", where, r.Path)
+			}
+			paths[r.Path] = true
+		}
 	}
 	return errors.Join(errs...)
+}
+
+// validRedirectTarget: a path on the same site, or an http(s) URL.
+func validRedirectTarget(to string) bool {
+	if strings.ContainsAny(to, " \t\n") || to == "" {
+		return false
+	}
+	if strings.HasPrefix(to, "/") && !strings.HasPrefix(to, "//") {
+		return true
+	}
+	u, err := url.Parse(to)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
 func (c *Config) validateDNS(bad func(string, ...any)) {

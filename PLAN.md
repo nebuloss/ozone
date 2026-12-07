@@ -197,6 +197,19 @@ As in NPM, HTTPS is switched on per site by picking a certificate; a site
 without one is served over plain HTTP. A certificate is a name and the
 paths of its files: ozone never issues one.
 
+What else a site can do covers every option the four NPMs use (audited
+2026-12-07: 32 proxy hosts, no access lists, streams, redirection or dead
+hosts): a websocket upstream, an unverified https upstream, the short
+name, NPM's "Block common exploits" (its patterns, refused with 403), a
+largest upload (413 past it), redirects of exact paths (`/` to `/mcp`),
+and the websocket upstream's errors answered with the site's page as 404
+(cdn's tunnel). NPM's advanced snippets need nothing more: Caddy streams
+responses, doesn't buffer request bodies and sets no read timeout, so
+`proxy_buffering off` and hour-long timeouts are its default. Left out:
+NPM's "Cache assets", a proxy cache of static files, which Caddy has no
+built-in equivalent of; the upstreams' own cache headers still reach the
+browsers.
+
 - `ozone check`: validate the configuration, file and database together
   (every site under one of the agent's suffixes, unique names, valid
   upstreams, DNS servers).
@@ -307,7 +320,7 @@ be rolled back by swapping the addresses back.
 | Phase | Work | Exit criteria |
 |---|---|---|
 | 0. Build | modules, tests, release (done); rework to self-contained agents | all tests green; staging run green |
-| 1. Audit | list every site of the four NPMs and the features each uses (access lists, auth, paths, headers, upload limits) | each site maps to the configuration, or ozone gains the missing feature |
+| 1. Audit (done 2026-12-07) | list every site of the four NPMs and the features each uses (access lists, auth, paths, headers, upload limits) | each site maps to the configuration, or ozone gains the missing feature |
 | 2. srv-agent | new CT on a temporary IP; import srv-npm's sites; test; swap addresses; AdGuard `[/patapouf.club/]10.0.10.1`; SERVER DHCP DNS to 10.0.10.1 | USER and SERVER resolve and reach home sites; AdGuard holds no names |
 | 3. dev-agent | same, with Zeetim forwarders and DEV DHCP DNS to 10.0.50.1; move the Zeetim DNS traffic route to dev-agent; remove AdGuard's DEV profile | DEV resolves dev, home, public and Zeetim |
 | 4. adm-agent | takes adm-npm's `*.admin` sites, then adm-dns's address 10.0.0.9 with its VPN peer, restriction rule and forwarders; retire adm-dns | ADMIN and VPN resolve everything; nothing below sees admin names |

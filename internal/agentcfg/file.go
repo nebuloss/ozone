@@ -241,6 +241,7 @@ func (l *Legacy) Data() *store.Data {
 		d.Sites = append(d.Sites, store.Site{
 			Name: Name(s.Name), Upstream: strings.TrimSpace(s.Upstream), Certificate: strings.TrimSpace(s.Certificate),
 			WebsocketUpstream: strings.TrimSpace(s.WebsocketUpstream), TLSInsecureUpstream: s.TLSInsecureUpstream, ShortName: s.ShortName,
+			BlockExploits: s.BlockExploits, MaxBodyMB: s.MaxBodyMB, Redirects: s.Redirects, WebsocketFallback: s.WebsocketFallback,
 		})
 	}
 	sort.Slice(d.Sites, func(i, j int) bool { return d.Sites[i].Name < d.Sites[j].Name })

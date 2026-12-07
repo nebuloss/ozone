@@ -106,27 +106,42 @@ func (s *Server) getCert(w http.ResponseWriter, r *http.Request, _ *session) {
 // --- sites
 
 type siteJSON struct {
-	Name                string    `json:"name"`
-	Upstream            string    `json:"upstream"`
-	Certificate         string    `json:"certificate"`
-	WebsocketUpstream   string    `json:"websocket_upstream"`
-	TLSInsecureUpstream bool      `json:"tls_insecure_upstream"`
-	ShortName           bool      `json:"short_name"`
-	HTTPS               bool      `json:"https"`
-	Cert                *certJSON `json:"cert,omitempty"`
-	Problem             string    `json:"problem,omitempty"`
+	Name                string           `json:"name"`
+	Upstream            string           `json:"upstream"`
+	Certificate         string           `json:"certificate"`
+	WebsocketUpstream   string           `json:"websocket_upstream"`
+	TLSInsecureUpstream bool             `json:"tls_insecure_upstream"`
+	ShortName           bool             `json:"short_name"`
+	BlockExploits       bool             `json:"block_exploits"`
+	MaxBodyMB           int              `json:"max_body_mb"`
+	Redirects           []store.Redirect `json:"redirects"`
+	WebsocketFallback   bool             `json:"websocket_fallback"`
+	HTTPS               bool             `json:"https"`
+	Cert                *certJSON        `json:"cert,omitempty"`
+	Problem             string           `json:"problem,omitempty"`
 }
 
 type siteIn struct {
-	Name                string `json:"name"`
-	Upstream            string `json:"upstream"`
-	Certificate         string `json:"certificate"`
-	WebsocketUpstream   string `json:"websocket_upstream"`
-	TLSInsecureUpstream bool   `json:"tls_insecure_upstream"`
-	ShortName           bool   `json:"short_name"`
+	Name                string           `json:"name"`
+	Upstream            string           `json:"upstream"`
+	Certificate         string           `json:"certificate"`
+	WebsocketUpstream   string           `json:"websocket_upstream"`
+	TLSInsecureUpstream bool             `json:"tls_insecure_upstream"`
+	ShortName           bool             `json:"short_name"`
+	BlockExploits       bool             `json:"block_exploits"`
+	MaxBodyMB           int              `json:"max_body_mb"`
+	Redirects           []store.Redirect `json:"redirects"`
+	WebsocketFallback   bool             `json:"websocket_fallback"`
 }
 
 func (in siteIn) site() store.Site {
+	var redirects []store.Redirect
+	for _, r := range in.Redirects {
+		r.Path, r.To = strings.TrimSpace(r.Path), strings.TrimSpace(r.To)
+		if r.Path != "" || r.To != "" {
+			redirects = append(redirects, r)
+		}
+	}
 	return store.Site{
 		Name:                agentcfg.Name(in.Name),
 		Upstream:            strings.TrimSpace(in.Upstream),
@@ -134,6 +149,11 @@ func (in siteIn) site() store.Site {
 		WebsocketUpstream:   strings.TrimSpace(in.WebsocketUpstream),
 		TLSInsecureUpstream: in.TLSInsecureUpstream,
 		ShortName:           in.ShortName,
+		BlockExploits:       in.BlockExploits,
+		MaxBodyMB:           in.MaxBodyMB,
+		Redirects:           redirects,
+		// Without a websocket upstream there is nothing to hide.
+		WebsocketFallback: in.WebsocketFallback && strings.TrimSpace(in.WebsocketUpstream) != "",
 	}
 }
 
@@ -148,6 +168,10 @@ func (s *Server) sitesJSON(c *agentcfg.Config) []siteJSON {
 			Name: x.Name, Upstream: x.Upstream, Certificate: x.Certificate,
 			WebsocketUpstream: x.WebsocketUpstream, TLSInsecureUpstream: x.TLSInsecureUpstream,
 			ShortName: x.ShortName, HTTPS: x.HTTPS(),
+			BlockExploits: x.BlockExploits, MaxBodyMB: x.MaxBodyMB, Redirects: x.Redirects, WebsocketFallback: x.WebsocketFallback,
+		}
+		if j.Redirects == nil {
+			j.Redirects = []store.Redirect{}
 		}
 		if ci, ok := infos[x.Certificate]; ok && x.HTTPS() {
 			cj := s.certJSON(ci)
