@@ -152,3 +152,29 @@ func TestWebsocketFallback(t *testing.T) {
 		t.Errorf("plain request: %d %q", resp.StatusCode, b)
 	}
 }
+
+func TestUIAllow(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "ui") }))
+	defer up.Close()
+	for _, x := range []struct {
+		allow []string
+		want  int
+	}{{nil, 200}, {[]string{"127.0.0.0/8"}, 200}, {[]string{"10.0.0.0/24", "10.0.40.0/24"}, 403}} {
+		c := agentcfg.Merge(&agentcfg.File{Name: "t", Address: "127.0.0.1", UI: &agentcfg.UI{Name: "proxy.example.org", Certificate: "c", Allow: x.allow}}, &store.Data{})
+		s := c.Site("proxy.example.org")
+		if s == nil {
+			t.Fatal("no UI site")
+		}
+		s.Upstream = up.URL
+		base := serveSite(t, s)
+		resp, err := http.Get(base + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != x.want {
+			t.Errorf("allow %v: %d, want %d", x.allow, resp.StatusCode, x.want)
+		}
+		_ = caddy.Stop()
+	}
+}

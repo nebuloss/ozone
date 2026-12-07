@@ -205,6 +205,13 @@ const (
 // upgrades first when they go elsewhere.
 func siteRoutes(s *agentcfg.Site) []obj {
 	var out []obj
+	if allow := s.Allow(); len(allow) > 0 {
+		out = append(out, obj{
+			"match":    []obj{{"not": []obj{{"remote_ip": obj{"ranges": prefixes(allow)}}}}},
+			"handle":   []obj{{"handler": "static_response", "status_code": 403, "body": "Not from here.\n"}},
+			"terminal": true,
+		})
+	}
 	if s.BlockExploits {
 		out = append(out, obj{
 			"match": []obj{

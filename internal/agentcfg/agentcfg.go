@@ -82,6 +82,10 @@ type UI struct {
 	Name string `yaml:"name"`
 	// Certificate serves it over HTTPS; required, the UI takes a password.
 	Certificate string `yaml:"certificate"`
+	// Allow lists the clients (address or CIDR) that may reach it; others
+	// get 403 before the login page. Empty: every client the firewall lets
+	// through. An agent whose sites USER reaches lists ADMIN and VPN here.
+	Allow []string `yaml:"allow,omitempty"`
 }
 
 // UI listen addresses: behind the agent when it publishes the UI, on
@@ -205,7 +209,12 @@ type Site struct {
 	WebsocketFallback bool `yaml:"websocket_fallback,omitempty"`
 	// ui is set on the site the ui section adds.
 	ui bool
+	// allow, when set, lists the only clients served (the UI's site).
+	allow []string
 }
+
+// Allow is the list of the only clients the site serves; nil: all.
+func (s *Site) Allow() []string { return s.allow }
 
 // HTTPS reports whether the site is served over HTTPS.
 func (s *Site) HTTPS() bool { return s.Certificate != "" }
@@ -285,6 +294,7 @@ func (c *Config) addUISite() {
 		Upstream:    "http://" + UILocalListen,
 		Certificate: c.UI.Certificate,
 		ui:          true,
+		allow:       c.UI.Allow,
 	})
 }
 
@@ -408,6 +418,13 @@ func (c *Config) Validate() error {
 	}
 	if c.UI != nil && c.UI.Certificate == "" {
 		bad("ui: a certificate is required (the UI takes a password)")
+	}
+	if c.UI != nil {
+		for _, a := range c.UI.Allow {
+			if !validPrefix(a) {
+				bad("ui allow %q is not an address or a CIDR", a)
+			}
+		}
 	}
 	certs := map[string]bool{}
 	for i, x := range c.Certificates {

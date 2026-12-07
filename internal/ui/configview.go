@@ -128,6 +128,11 @@ func (s *Server) configView(w http.ResponseWriter, r *http.Request, _ *session) 
 	} else {
 		add("Web UI", "ui.name", c.UI.Name, "file", "The UI's own site, published by the agent over HTTPS.", "/sites/"+c.UI.Name)
 		add("Web UI", "ui.certificate", c.UI.Certificate, "file", "The certificate it is served with.", "/certificates/"+c.UI.Certificate)
+		allow := join(c.UI.Allow)
+		if allow == "" {
+			allow = "every client the firewall lets through"
+		}
+		add("Web UI", "ui.allow", allow, file("ui.allow"), "The only clients that reach the UI; others get 403 before the login page.", "")
 	}
 
 	for _, x := range c.Certificates {
