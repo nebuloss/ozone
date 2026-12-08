@@ -3,6 +3,24 @@
 Every deviation from PLAN.md, and every choice the plan leaves open, with
 the reason. Newest first.
 
+## 2026-12-08: site aliases replace the short-name switch
+
+- **A site has a list of aliases, each redirected to its name**, the
+  owner's request: the switch answered one name (the first label, over
+  HTTP) where old or alternative names need the same. Redirect, not
+  serve: one canonical name per site, for its cookies and links.
+- **Two kinds, told apart by the dot.** A single label is answered over
+  plain HTTP only (no certificate covers it) and needs no record: clients
+  get there through the search domain. A full name must be under one of
+  the agent's zones; it gets its DNS record (zonedns answers the http
+  app's hosts) and, on an HTTPS site, is answered over HTTPS with the
+  site's certificate, which must cover it (refused on save otherwise,
+  checked by `ozone status`).
+- **Over plain HTTP an alias goes straight to the site's scheme**: one
+  redirect, not two.
+- **Migration 007 turns `short_name` into the first label's alias** and
+  drops the column; `ozone import` does the same for `short_name: true`.
+
 ## 2026-12-08: Alpine (OpenRC), and an 8-character password minimum
 
 - **`install.sh --openrc`** installs `deploy/openrc/ozone` and `ozone-ui`

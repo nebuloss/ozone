@@ -193,7 +193,7 @@ func TestCertificatePerSite(t *testing.T) {
 	c.Certificates = append(c.Certificates, &agentcfg.Certificate{Name: "imported", Cert: "/etc/ssl/imported/fullchain.pem", Key: "/etc/ssl/imported/privkey.pem"})
 	c.Sites = append(c.Sites,
 		&agentcfg.Site{Name: "wiki.patapouf.club", Upstream: "http://10.0.10.20", Certificate: "imported"},
-		&agentcfg.Site{Name: "plain.patapouf.club", Upstream: "http://10.0.10.21", ShortName: true},
+		&agentcfg.Site{Name: "plain.patapouf.club", Upstream: "http://10.0.10.21", Aliases: []string{"plain"}},
 	)
 	raw, m := renderJSON(t, c)
 	srv := m["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)
@@ -209,10 +209,10 @@ func TestCertificatePerSite(t *testing.T) {
 	if got["vault.patapouf.club"] != "ozone:home" || got["wiki.patapouf.club"] != "ozone:imported" || got["plain.patapouf.club"] != "" {
 		t.Errorf("certificate per site: %v", got)
 	}
-	// The plain site is proxied on :80, not redirected; its short name
+	// The plain site is proxied on :80, not redirected; its alias
 	// redirects to http.
 	if !strings.Contains(raw, `"http://plain.patapouf.club{http.request.uri}"`) {
-		t.Error("short name of a plain site doesn't redirect to http")
+		t.Error("alias of a plain site doesn't redirect to http")
 	}
 	httpRoutes, _ := json.Marshal(srv["http"])
 	if !strings.Contains(string(httpRoutes), `"dial":"10.0.10.21:80"`) {
@@ -220,6 +220,55 @@ func TestCertificatePerSite(t *testing.T) {
 	}
 	if strings.Count(raw, `"tags"`) != 2 || !strings.Contains(raw, "/etc/ssl/imported/privkey.pem") {
 		t.Error("certificates not loaded with tags")
+	}
+}
+
+func TestAliases(t *testing.T) {
+	c := load(t, "srv")
+	c.Sites = append(c.Sites, &agentcfg.Site{
+		Name: "pdf.patapouf.club", Upstream: "http://10.0.10.30", Certificate: "home",
+		Aliases: []string{"pdf", "bentopdf.patapouf.club"},
+	})
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	_, m := renderJSON(t, c)
+	srv := m["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)
+	// redirects maps each host of a 308 route to its Location.
+	redirects := func(server string) map[string]string {
+		out := map[string]string{}
+		for _, r := range srv[server].(map[string]any)["routes"].([]any) {
+			r := r.(map[string]any)
+			h := r["handle"].([]any)[0].(map[string]any)
+			if h["handler"] != "static_response" {
+				continue
+			}
+			loc := h["headers"].(map[string]any)["Location"].([]any)[0].(string)
+			for _, n := range r["match"].([]any)[0].(map[string]any)["host"].([]any) {
+				out[n.(string)] = loc
+			}
+		}
+		return out
+	}
+	to := "https://pdf.patapouf.club{http.request.uri}"
+	if h := redirects("http"); h["pdf"] != to || h["bentopdf.patapouf.club"] != to {
+		t.Errorf("plain HTTP aliases: %v", h)
+	}
+	h := redirects("https")
+	if h["bentopdf.patapouf.club"] != to {
+		t.Errorf("full-name alias not answered over HTTPS: %v", h)
+	}
+	if _, ok := h["pdf"]; ok {
+		t.Error("a single label is answered over HTTPS")
+	}
+	sni := map[string]bool{}
+	for _, p := range srv["https"].(map[string]any)["tls_connection_policies"].([]any) {
+		for _, n := range p.(map[string]any)["match"].(map[string]any)["sni"].([]any) {
+			sni[n.(string)] = true
+		}
+	}
+	if !sni["bentopdf.patapouf.club"] || sni["pdf"] {
+		t.Errorf("aliases' SNI: %v", sni)
 	}
 }
 

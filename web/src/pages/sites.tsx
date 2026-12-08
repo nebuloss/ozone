@@ -116,7 +116,11 @@ export function Sites({ filter, onChange }: { filter: 'all' | 'https' | 'http'; 
                     <>
                       <CertChip site={s} />
                       {s.problem && <Chip tone="bad">{s.problem}</Chip>}
-                      {s.short_name && <Chip>also http://{shortName(s.name)}/</Chip>}
+                      {(s.aliases ?? []).length > 0 && (
+                        <Chip title={s.aliases.map((a) => `${aliasURL(a, s.https)} → ${s.name}`).join('\n')}>
+                          alias{s.aliases.length === 1 ? '' : 'es'} {s.aliases.join(', ')}
+                        </Chip>
+                      )}
                       {s.tls_insecure_upstream && <Chip tone="warn">upstream certificate not verified</Chip>}
                       {s.block_exploits && <Chip>blocks exploits</Chip>}
                       {s.max_body_mb > 0 && <Chip>uploads ≤ {s.max_body_mb} MiB</Chip>}
@@ -150,11 +154,77 @@ const blank: SiteInput = {
   certificate: '',
   websocket_upstream: '',
   tls_insecure_upstream: false,
-  short_name: false,
+  aliases: [],
   block_exploits: false,
   max_body_mb: 0,
   redirects: [],
   websocket_fallback: false,
+}
+
+/** The URL an alias answers: a single label over plain HTTP only. */
+function aliasURL(alias: string, https: boolean) {
+  return `${https && alias.includes('.') ? 'https' : 'http'}://${alias}/`
+}
+
+/** Other names of the site, a row each, each redirected to it. */
+function AliasesField({
+  name,
+  https,
+  zones,
+  value,
+  onChange,
+}: {
+  name: string
+  https: boolean
+  zones: string[]
+  value: string[]
+  onChange: (v: string[]) => void
+}) {
+  const input =
+    'h-10 min-w-0 rounded-[var(--radius-md3-xs)] border border-outline-variant bg-surface-highest px-3 font-mono text-sm text-on-surface outline-none placeholder:font-sans placeholder:text-on-surface-variant focus:border-2 focus:border-primary focus:px-[11px]'
+  const short = shortName(name.trim().toLowerCase())
+  const site = name.trim().toLowerCase() || 'the site'
+  const what = (a: string) => {
+    a = a.trim().toLowerCase()
+    if (!a) return ''
+    if (!a.includes('.')) return `http://${a}/ → ${site}, through the clients' search domain`
+    return https ? `http:// and https://${a}/ → ${site}; the certificate must cover it` : `http://${a}/ → ${site}`
+  }
+  return (
+    <div className="mt-4">
+      <h4 className="m-0 text-sm font-medium text-on-surface">Aliases</h4>
+      <p className="mt-1 mb-3 text-sm text-on-surface-variant">
+        Other names, each redirected to this one: a single label like <span className="font-mono">{short || 'app'}</span>, or a name under{' '}
+        {zones.length ? zones.join(' or ') : 'a zone'}, which gets its DNS record.
+      </p>
+      <div className="grid gap-2">
+        {value.map((a, i) => (
+          <div key={i} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+            <input
+              className={input}
+              value={a}
+              onChange={(e) => onChange(value.map((x, j) => (j === i ? e.target.value : x)))}
+              placeholder={short ? `${short} or old-${short}.${zones[0] ?? 'example.org'}` : 'name'}
+              aria-label="Alias"
+              spellCheck={false}
+            />
+            <IconButton icon="close" label="Remove this alias" onClick={() => onChange(value.filter((_, j) => j !== i))} />
+            {what(a) && <span className="col-span-2 -mt-1 text-xs text-on-surface-variant">{what(a)}</span>}
+          </div>
+        ))}
+      </div>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <TonalButton icon="add" onClick={() => onChange([...value, ''])}>
+          Add an alias
+        </TonalButton>
+        {short && short !== name.trim().toLowerCase() && !value.some((a) => a.trim().toLowerCase() === short) && (
+          <TonalButton icon="add" onClick={() => onChange([...value, short])}>
+            Add http://{short}/
+          </TonalButton>
+        )}
+      </div>
+    </div>
+  )
 }
 
 /** Exact paths sent elsewhere, a row each: from, to, and how. */
@@ -364,8 +434,8 @@ export function SitePage({ name, onChange }: { name?: string; onChange: () => vo
 
   useEffect(() => {
     if (!existing.data || existing.stale) return
-    const { name, upstream, certificate, websocket_upstream, tls_insecure_upstream, short_name, block_exploits, max_body_mb, redirects, websocket_fallback } = existing.data
-    const fresh = { name, upstream, certificate, websocket_upstream, tls_insecure_upstream, short_name, block_exploits, max_body_mb, redirects: redirects ?? [], websocket_fallback }
+    const { name, upstream, certificate, websocket_upstream, tls_insecure_upstream, aliases, block_exploits, max_body_mb, redirects, websocket_fallback } = existing.data
+    const fresh = { name, upstream, certificate, websocket_upstream, tls_insecure_upstream, aliases: aliases ?? [], block_exploits, max_body_mb, redirects: redirects ?? [], websocket_fallback }
     setSaved(fresh)
     // What is being typed is never overwritten.
     setForm((f) => (JSON.stringify(f) === JSON.stringify(saved) ? fresh : f))
@@ -453,6 +523,7 @@ export function SitePage({ name, onChange }: { name?: string; onChange: () => vo
             autoFocus={!editing}
             help={editing ? 'Renaming moves its DNS record with it.' : z.length ? `Under ${z.join(' or ')}, e.g. app.${z[0]}` : undefined}
           />
+          <AliasesField name={form.name} https={!!form.certificate} zones={z} value={form.aliases} onChange={set('aliases')} />
           <Field
             label="Forward to"
             value={form.upstream}
@@ -474,12 +545,6 @@ export function SitePage({ name, onChange }: { name?: string; onChange: () => vo
               description="For an https upstream with a self-signed certificate (Proxmox, UniFi)."
               checked={form.tls_insecure_upstream}
               onChange={set('tls_insecure_upstream')}
-            />
-            <Switch
-              label="Answer the short name"
-              description={`http://${shortName(form.name) || 'first-label'}/ redirects to the site.`}
-              checked={form.short_name}
-              onChange={set('short_name')}
             />
             <Switch
               label="Block common exploits"

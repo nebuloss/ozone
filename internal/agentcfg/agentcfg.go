@@ -254,7 +254,14 @@ type Site struct {
 	TLSInsecureUpstream bool `yaml:"tls_insecure_upstream,omitempty"`
 	// WebsocketUpstream receives the requests that upgrade to a websocket.
 	WebsocketUpstream string `yaml:"websocket_upstream,omitempty"`
-	// ShortName also answers http://<first label>/ with a redirect.
+	// Aliases are other names of the site, each redirected (308) to it:
+	// a single label, answered over plain HTTP (http://pdf/, through the
+	// clients' search domain), or a name under one of the agent's zones,
+	// which gets its DNS record and, on an HTTPS site, is answered over
+	// HTTPS too (the site's certificate must cover it).
+	Aliases []string `yaml:"aliases,omitempty"`
+	// ShortName is the setting aliases replaced: `ozone import` turns it
+	// into the alias of the name's first label. Ignored otherwise.
 	ShortName bool `yaml:"short_name,omitempty"`
 	// BlockExploits refuses requests that look like exploit probes (SQL
 	// or file injection in the query, known attack tools), as NPM did.
@@ -333,7 +340,7 @@ func Merge(f *File, d *store.Data) *Config {
 	for _, x := range d.Sites {
 		c.Sites = append(c.Sites, &Site{
 			Name: x.Name, Upstream: x.Upstream, Certificate: x.Certificate,
-			WebsocketUpstream: x.WebsocketUpstream, TLSInsecureUpstream: x.TLSInsecureUpstream, ShortName: x.ShortName,
+			WebsocketUpstream: x.WebsocketUpstream, TLSInsecureUpstream: x.TLSInsecureUpstream, Aliases: append([]string(nil), x.Aliases...),
 			BlockExploits: x.BlockExploits, MaxBodyMB: x.MaxBodyMB, Redirects: x.Redirects, WebsocketFallback: x.WebsocketFallback,
 		})
 	}
@@ -402,6 +409,9 @@ func (c *Config) normalize() {
 	for _, s := range c.Sites {
 		if s != nil {
 			s.Name = Name(s.Name)
+			for i := range s.Aliases {
+				s.Aliases[i] = Name(s.Aliases[i])
+			}
 		}
 	}
 	if c.DNS != nil {
@@ -593,6 +603,18 @@ func (c *Config) Validate() error {
 		if s.MaxBodyMB < 0 || s.MaxBodyMB > 1<<20 {
 			bad("%s: max_body_mb must be between 0 (no limit) and %d", where, 1<<20)
 		}
+		for _, a := range s.Aliases {
+			switch {
+			case !validHost(a):
+				bad("%s: alias %q is not a host name", where, a)
+			case a == s.Name:
+				bad("%s: alias %s is the site's own name", where, a)
+			case strings.Contains(a, "."):
+				if _, ok := c.ZoneOf(a); !ok {
+					bad("%s: alias %s is not under any of this agent's zones (a single label, like %s, needs no zone)", where, a, FirstLabel(s.Name))
+				}
+			}
+		}
 		paths := map[string]bool{}
 		for _, r := range s.Redirects {
 			switch {
@@ -610,8 +632,43 @@ func (c *Config) Validate() error {
 			paths[r.Path] = true
 		}
 	}
+	// Each name, a site's or an alias, belongs to one site.
+	owner := map[string]string{} // name -> its site
+	for _, s := range c.Sites {
+		if s != nil {
+			owner[s.Name] = s.Name
+		}
+	}
+	for _, s := range c.Sites {
+		if s == nil {
+			continue
+		}
+		for _, a := range s.Aliases {
+			o, taken := owner[a]
+			switch {
+			case a == s.Name: // reported above
+			case !taken:
+				owner[a] = s.Name
+			case o == s.Name:
+				bad("site %s: alias %s listed twice", s.Name, a)
+			case o == a:
+				bad("site %s: alias %s is the name of site %s", s.Name, a, a)
+			default:
+				bad("site %s: alias %s is site %s's alias too", s.Name, a, o)
+			}
+		}
+	}
 	return errors.Join(errs...)
 }
+
+// FirstLabel is the first label of a host name: pdf for pdf.example.com.
+func FirstLabel(name string) string {
+	l, _, _ := strings.Cut(name, ".")
+	return l
+}
+
+// Names is every name the site answers: its own, then its aliases.
+func (s *Site) Names() []string { return append([]string{s.Name}, s.Aliases...) }
 
 // validRedirectTarget: a path on the same site, or an http(s) URL.
 func validRedirectTarget(to string) bool {
@@ -699,10 +756,12 @@ func (c *Config) validateDNS(bad func(string, ...any)) {
 // CNAME, under any name but a site's (the site's own answer would be
 // lost).
 func (c *Config) validateRecords(bad func(string, ...any)) {
-	sites := map[string]bool{}
+	sites := map[string]string{} // name -> the site answering it
 	for _, x := range c.Sites {
 		if x != nil {
-			sites[Name(x.Name)] = true
+			for _, n := range x.Names() {
+				sites[Name(n)] = x.Name
+			}
 		}
 	}
 	for _, r := range c.Records {
@@ -711,8 +770,10 @@ func (c *Config) validateRecords(bad func(string, ...any)) {
 			bad("record %q: not a name", r.Name)
 			continue
 		}
-		if sites[r.Name] {
-			bad("%s: %s is the name of site %s, which answers it", where, r.Name, r.Name)
+		if s, ok := sites[r.Name]; ok && s == r.Name {
+			bad("%s: %s is the name of site %s, which answers it", where, r.Name, s)
+		} else if ok {
+			bad("%s: %s is an alias of site %s, which answers it", where, r.Name, s)
 		}
 		switch r.Type {
 		case "A", "AAAA":
@@ -779,6 +840,25 @@ func checkDNSUpstream(u Upstream) error {
 		return errors.New("server_name is required for tls to an IP address")
 	}
 	return nil
+}
+
+// validHost: a host name a browser can ask for, letters, digits and
+// hyphens in labels of at most 63 characters.
+func validHost(s string) bool {
+	if !validName(s) {
+		return false
+	}
+	for _, l := range strings.Split(s, ".") {
+		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return false
+		}
+		for _, r := range l {
+			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func validName(s string) bool {

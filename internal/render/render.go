@@ -115,9 +115,22 @@ func httpApp(c *agentcfg.Config, certs []*agentcfg.Certificate, sites []*agentcf
 		} else {
 			httpRoutes = append(httpRoutes, route)
 		}
-		if s.ShortName {
-			short, _, _ := strings.Cut(s.Name, ".")
-			httpRoutes = append(httpRoutes, redirect([]string{short}, scheme+"://"+s.Name+"{http.request.uri}"))
+		// Aliases redirect to the site's name, over plain HTTP straight to
+		// its scheme. A full name on an HTTPS site is answered over HTTPS
+		// too, with the site's certificate; a single label can't be.
+		if len(s.Aliases) > 0 {
+			to := scheme + "://" + s.Name + "{http.request.uri}"
+			httpRoutes = append(httpRoutes, redirect(s.Aliases, to))
+			var full []string
+			for _, a := range s.Aliases {
+				if strings.Contains(a, ".") {
+					full = append(full, a)
+				}
+			}
+			if s.HTTPS() && len(full) > 0 {
+				httpsRoutes = append(httpsRoutes, redirect(full, to))
+				bySNI[s.Certificate] = append(bySNI[s.Certificate], full...)
+			}
 		}
 	}
 	// Plain HTTP: HTTPS sites redirect there; HTTP-only sites are served.

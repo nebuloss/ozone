@@ -85,7 +85,7 @@ func TestCRUD(t *testing.T) {
 		if _, err := tx.AddRecord(ctx, Record{GroupID: 1, Name: "x.a.test", Type: "A", Value: "192.0.2.1"}); err != nil {
 			return err
 		}
-		return tx.AddSite(ctx, Site{Name: "www.b.test", Upstream: "http://10.0.0.5", Certificate: "b", ShortName: true})
+		return tx.AddSite(ctx, Site{Name: "www.b.test", Upstream: "http://10.0.0.5", Certificate: "b", Aliases: []string{"www", "w.b.test"}})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +104,7 @@ func TestCRUD(t *testing.T) {
 		},
 		Groups:  []Group{{ID: 1, Name: "Lab"}},
 		Records: []Record{{ID: 1, GroupID: 1, Name: "x.a.test", Type: "A", Value: "192.0.2.1"}},
-		Sites:   []Site{{Name: "www.b.test", Upstream: "http://10.0.0.5", Certificate: "b", ShortName: true}},
+		Sites:   []Site{{Name: "www.b.test", Upstream: "http://10.0.0.5", Certificate: "b", Aliases: []string{"www", "w.b.test"}}},
 	}
 	if !reflect.DeepEqual(d, want) {
 		t.Fatalf("data:\n%+v\nwant\n%+v", d, want)
@@ -453,5 +453,21 @@ func TestDNSRateLimit(t *testing.T) {
 		if d, _ = s.Data(ctx); d.DNS.RateLimit != v {
 			t.Fatalf("set %d, read %d", v, d.DNS.RateLimit)
 		}
+	}
+}
+
+// The short-name switch becomes the alias of the name's first label.
+func TestMigrationShortNameToAlias(t *testing.T) {
+	ctx := context.Background()
+	path := atVersion(t, 6,
+		"INSERT INTO sites (name, upstream, short_name) VALUES ('vault.a.test', 'http://10.0.0.1', 1), ('wiki.a.test', 'http://10.0.0.2', 0)")
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	d := s.mustData(t)
+	if len(d.Sites) != 2 || !reflect.DeepEqual(d.Sites[0].Aliases, []string{"vault"}) || d.Sites[1].Aliases != nil {
+		t.Fatalf("sites: %+v", d.Sites)
 	}
 }

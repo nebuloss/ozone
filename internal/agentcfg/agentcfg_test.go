@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -69,11 +70,17 @@ dns:
     - {name: R.b.test, type: a, value: 192.0.2.1}
 sites:
   - {name: www.x.test, upstream: "http://10.0.0.2"}
+  - {name: old.x.test, upstream: "http://10.0.0.3", short_name: true, aliases: [Was.X.Test]}
+  - {name: new.x.test, upstream: "http://10.0.0.4", short_name: true, aliases: [new]}
 `))
 	if err != nil {
 		t.Fatal(err)
 	}
 	d := f.Legacy.Data()
+	// short_name becomes the first label's alias, once.
+	if len(d.Sites) != 3 || !reflect.DeepEqual(d.Sites[0].Aliases, []string{"new"}) || !reflect.DeepEqual(d.Sites[1].Aliases, []string{"old", "was.x.test"}) || d.Sites[2].Aliases != nil {
+		t.Errorf("aliases: %+v", d.Sites)
+	}
 	if len(d.Zones) != 2 || d.Zones[0] != (store.Zone{Suffix: "a.test", Mode: "none"}) || d.Zones[1] != (store.Zone{Suffix: "x.test", Mode: "authoritative"}) {
 		t.Errorf("zones: %+v", d.Zones)
 	}
@@ -99,7 +106,7 @@ sites:
 		t.Errorf("no_fallback: %+v", d.Servers)
 	}
 	// r.b.test goes in a group for its parent domain.
-	if len(d.Groups) != 1 || d.Groups[0].Name != "b.test" || d.Records[0] != (store.Record{GroupID: d.Groups[0].ID, Name: "r.b.test", Type: "A", Value: "192.0.2.1"}) || !d.DNS.Enabled || d.Sites[0].Name != "www.x.test" {
+	if len(d.Groups) != 1 || d.Groups[0].Name != "b.test" || d.Records[0] != (store.Record{GroupID: d.Groups[0].ID, Name: "r.b.test", Type: "A", Value: "192.0.2.1"}) || !d.DNS.Enabled || d.Sites[2].Name != "www.x.test" {
 		t.Errorf("data: %+v", d)
 	}
 	if strings.Join(f.Legacy.Sections(), ",") != "zones,dns,sites" {
@@ -153,6 +160,21 @@ func TestValidationErrors(t *testing.T) {
 			c.Sites = append(c.Sites, &Site{Name: "VAULT.patapouf.club", Upstream: "http://10.0.10.8"})
 		}, "site vault.patapouf.club: listed twice"},
 		{"wildcard site", "srv", func(c *Config) { c.Sites[0].Name = "*.patapouf.club" }, "is not a host name"},
+		{"alias outside the zones", "srv", func(c *Config) { c.Sites[0].Aliases = []string{"vault.example.com"} }, "alias vault.example.com is not under any of this agent's zones"},
+		{"alias is the site", "srv", func(c *Config) { c.Sites[0].Aliases = []string{c.Sites[0].Name} }, "the site's own name"},
+		{"bad alias", "srv", func(c *Config) { c.Sites[0].Aliases = []string{"a b"} }, `alias "a b" is not a host name`},
+		{"alias listed twice", "srv", func(c *Config) { c.Sites[0].Aliases = []string{"v", "V"} }, "alias v listed twice"},
+		{"alias of two sites", "srv", func(c *Config) {
+			c.Sites[0].Aliases = []string{"v"}
+			c.Sites = append(c.Sites, &Site{Name: "v2.patapouf.club", Upstream: "http://10.0.10.8", Aliases: []string{"v"}})
+		}, "alias v is site "},
+		{"alias is a site", "srv", func(c *Config) {
+			c.Sites = append(c.Sites, &Site{Name: "v2.patapouf.club", Upstream: "http://10.0.10.8", Aliases: []string{c.Sites[0].Name}})
+		}, "is the name of site"},
+		{"record on an alias", "srv", func(c *Config) {
+			c.Sites[0].Aliases = []string{"old.patapouf.club"}
+			c.Records = append(c.Records, Record{Name: "old.patapouf.club", Type: "A", Value: "192.0.2.1"})
+		}, "is an alias of site"},
 		{"bad scheme", "dev", func(c *Config) { c.Sites[0].Upstream = "ftp://10.0.50.7" }, "scheme must be http or https"},
 		{"upstream path", "dev", func(c *Config) { c.Sites[0].Upstream = "http://10.0.50.7/app" }, "only scheme, host and port"},
 		{"missing upstream", "dev", func(c *Config) { c.Sites[0].Upstream = "" }, "upstream: required"},
@@ -467,7 +489,7 @@ func TestSameData(t *testing.T) {
 	if !SameData(a, b) {
 		t.Error("ids count")
 	}
-	b.Sites[0].ShortName = !b.Sites[0].ShortName
+	b.Sites[0].Aliases = append(b.Sites[0].Aliases, "other.patapouf.club")
 	if SameData(a, b) {
 		t.Error("a change is not seen")
 	}

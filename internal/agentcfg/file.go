@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -238,9 +239,17 @@ func (l *Legacy) Data() *store.Data {
 		if s == nil {
 			continue
 		}
+		var aliases []string
+		for _, a := range s.Aliases {
+			aliases = append(aliases, Name(a))
+		}
+		// short_name, before aliases: the first label's alias.
+		if short := FirstLabel(Name(s.Name)); s.ShortName && short != Name(s.Name) && !slices.Contains(aliases, short) {
+			aliases = append([]string{short}, aliases...)
+		}
 		d.Sites = append(d.Sites, store.Site{
 			Name: Name(s.Name), Upstream: strings.TrimSpace(s.Upstream), Certificate: strings.TrimSpace(s.Certificate),
-			WebsocketUpstream: strings.TrimSpace(s.WebsocketUpstream), TLSInsecureUpstream: s.TLSInsecureUpstream, ShortName: s.ShortName,
+			WebsocketUpstream: strings.TrimSpace(s.WebsocketUpstream), TLSInsecureUpstream: s.TLSInsecureUpstream, Aliases: aliases,
 			BlockExploits: s.BlockExploits, MaxBodyMB: s.MaxBodyMB, Redirects: s.Redirects, WebsocketFallback: s.WebsocketFallback,
 		})
 	}

@@ -89,6 +89,15 @@ A certificate is a name and the paths of its two files (Certimate's);
 ozone only points at them. A site picks one to be served over HTTPS (HTTP
 then redirects to it), or none for plain HTTP.
 
+A site can have **aliases**, other names redirected (308, path kept) to
+its own: a single label such as `pdf`, answered as `http://pdf/` (clients
+reach it through their DHCP search domain; no certificate can cover it),
+or a name under one of the agent's zones, which gets its DNS record and,
+on an HTTPS site, is answered over HTTPS too: the site's certificate must
+cover it. They replace the short-name switch of v0.6 and before, which
+became the alias of the name's first label (in the database on upgrade,
+and in `short_name: true` on `ozone import`).
+
 ### DNS servers
 
 Names the agent doesn't own go to a DNS server: a name ("Cloudflare",

@@ -17,7 +17,7 @@ certificates:
   # (provisioning owns the mount; the web UI shows them, read-only).
   - {name: home, cert: /certs/home/fullchain.pem, key: /certs/home/privkey.pem}
 sites:
-  - {name: vault.patapouf.club, upstream: "https://10.0.10.7:8000", certificate: home, tls_insecure_upstream: true, short_name: true}
+  - {name: vault.patapouf.club, upstream: "https://10.0.10.7:8000", certificate: home, tls_insecure_upstream: true, aliases: [vault]}
 # The web UI, published by the agent itself, for ADMIN and VPN only: USER
 # reaches the home sites, not their UI. `ozone ui` listens on 127.0.0.1.
 ui: {name: ozone.patapouf.club, certificate: home, allow: [10.0.0.0/24, 10.0.40.0/24]}

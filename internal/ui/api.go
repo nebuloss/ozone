@@ -111,7 +111,7 @@ type siteJSON struct {
 	Certificate         string           `json:"certificate"`
 	WebsocketUpstream   string           `json:"websocket_upstream"`
 	TLSInsecureUpstream bool             `json:"tls_insecure_upstream"`
-	ShortName           bool             `json:"short_name"`
+	Aliases             []string         `json:"aliases"`
 	BlockExploits       bool             `json:"block_exploits"`
 	MaxBodyMB           int              `json:"max_body_mb"`
 	Redirects           []store.Redirect `json:"redirects"`
@@ -127,7 +127,7 @@ type siteIn struct {
 	Certificate         string           `json:"certificate"`
 	WebsocketUpstream   string           `json:"websocket_upstream"`
 	TLSInsecureUpstream bool             `json:"tls_insecure_upstream"`
-	ShortName           bool             `json:"short_name"`
+	Aliases             []string         `json:"aliases"`
 	BlockExploits       bool             `json:"block_exploits"`
 	MaxBodyMB           int              `json:"max_body_mb"`
 	Redirects           []store.Redirect `json:"redirects"`
@@ -135,6 +135,12 @@ type siteIn struct {
 }
 
 func (in siteIn) site() store.Site {
+	var aliases []string
+	for _, a := range in.Aliases {
+		if a = agentcfg.Name(a); a != "" {
+			aliases = append(aliases, a)
+		}
+	}
 	var redirects []store.Redirect
 	for _, r := range in.Redirects {
 		r.Path, r.To = strings.TrimSpace(r.Path), strings.TrimSpace(r.To)
@@ -148,7 +154,7 @@ func (in siteIn) site() store.Site {
 		Certificate:         strings.TrimSpace(in.Certificate),
 		WebsocketUpstream:   strings.TrimSpace(in.WebsocketUpstream),
 		TLSInsecureUpstream: in.TLSInsecureUpstream,
-		ShortName:           in.ShortName,
+		Aliases:             aliases,
 		BlockExploits:       in.BlockExploits,
 		MaxBodyMB:           in.MaxBodyMB,
 		Redirects:           redirects,
@@ -167,17 +173,22 @@ func (s *Server) sitesJSON(c *agentcfg.Config) []siteJSON {
 		j := siteJSON{
 			Name: x.Name, Upstream: x.Upstream, Certificate: x.Certificate,
 			WebsocketUpstream: x.WebsocketUpstream, TLSInsecureUpstream: x.TLSInsecureUpstream,
-			ShortName: x.ShortName, HTTPS: x.HTTPS(),
+			Aliases: x.Aliases, HTTPS: x.HTTPS(),
 			BlockExploits: x.BlockExploits, MaxBodyMB: x.MaxBodyMB, Redirects: x.Redirects, WebsocketFallback: x.WebsocketFallback,
 		}
 		if j.Redirects == nil {
 			j.Redirects = []store.Redirect{}
+		}
+		if j.Aliases == nil {
+			j.Aliases = []string{}
 		}
 		if ci, ok := infos[x.Certificate]; ok && x.HTTPS() {
 			cj := s.certJSON(ci)
 			j.Cert = &cj
 			if !covers(ci, x.Name) {
 				j.Problem = "the certificate doesn't cover this name"
+			} else if a := uncovered(ci, x.Aliases); a != "" {
+				j.Problem = "the certificate doesn't cover the alias " + a
 			}
 		}
 		out = append(out, j)
@@ -283,7 +294,21 @@ func (s *Server) checkCertCovers(c *agentcfg.Config, site store.Site) error {
 	if !covers(info, site.Name) {
 		return fmt.Errorf("certificate %s covers %s, not %s", x.Name, strings.Join(info.Names, ", "), site.Name)
 	}
+	if a := uncovered(info, site.Aliases); a != "" {
+		return fmt.Errorf("certificate %s covers %s, not the alias %s (or make it a single label, served over plain HTTP only)", x.Name, strings.Join(info.Names, ", "), a)
+	}
 	return nil
+}
+
+// uncovered is the first full-name alias the certificate doesn't cover;
+// single labels are served over plain HTTP only.
+func uncovered(info certInfo, aliases []string) string {
+	for _, a := range aliases {
+		if strings.Contains(a, ".") && !covers(info, a) {
+			return a
+		}
+	}
+	return ""
 }
 
 func (s *Server) deleteSite(w http.ResponseWriter, r *http.Request, se *session) {

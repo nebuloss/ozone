@@ -307,8 +307,18 @@ check "  served over HTTPS with the picked certificate" https added.stage.test 1
 check "  its name resolves through adm at once" expect_dns 127.0.0.4 added.stage.test "NOERROR 127.0.0.2"
 check "  the plain site is served over HTTP, not redirected" expect_http "http://127.0.0.2/" "hello from upstream" -H "Host: plain.stage.test"
 check "  config.yaml untouched" bash -c "[ \"\$(sha256sum '$T/srv.yaml')\" = '$sum_srv' ]"
-check "  an imported site can be edited" expect_out '"short_name":true' \
-	api PUT /api/sites/down.stage.test '{"name":"down.stage.test","upstream":"http://127.0.0.1:9001","certificate":"srv","short_name":true}'
+check "  an imported site can be edited, given aliases" expect_out '"aliases":["down","old-down.stage.test"]' \
+	api PUT /api/sites/down.stage.test '{"name":"down.stage.test","upstream":"http://127.0.0.1:9001","certificate":"srv","aliases":["Down"," old-down.stage.test",""]}'
+check "    a full-name alias resolves" expect_dns 127.0.0.2 old-down.stage.test "NOERROR 127.0.0.2"
+check "    and redirects over HTTPS" expect_http "https://old-down.stage.test/a?b=1" "308 https://down.stage.test/a?b=1" --resolve old-down.stage.test:443:127.0.0.2 --cacert "$T/certs/srv/fullchain.pem"
+check "    and over HTTP, straight to https" expect_http "http://127.0.0.2/a" "308 https://down.stage.test/a" -H "Host: old-down.stage.test"
+check "    a single-label alias redirects over HTTP" expect_http "http://127.0.0.2/" "308 https://down.stage.test/" -H "Host: down"
+check "    an alias outside the zones is refused" expect_out "is not under any of this agent's zones" \
+	api PUT /api/sites/down.stage.test '{"name":"down.stage.test","upstream":"http://127.0.0.1:9001","certificate":"srv","aliases":["down.example.org"]}'
+check "    an alias the certificate doesn't cover is refused" expect_out "not the alias x.y.stage.test" \
+	api PUT /api/sites/down.stage.test '{"name":"down.stage.test","upstream":"http://127.0.0.1:9001","certificate":"srv","aliases":["x.y.stage.test"]}'
+check "    another site's name can't be an alias" expect_out "is the name of site added.stage.test" \
+	api PUT /api/sites/down.stage.test '{"name":"down.stage.test","upstream":"http://127.0.0.1:9001","certificate":"srv","aliases":["added.stage.test"]}'
 check "  ozone check agrees with the database the UI wrote" expect_out "6 site(s)" oz check srv
 check "  the UI's lookup asks the agent's resolver" expect_out '"values":["127.0.0.2"]' api GET '/api/dns/lookup?name=added.stage.test&type=A'
 check "  the overview answers from the last checks" expect_out '"problems":1' api GET '/api/overview?fresh=1'

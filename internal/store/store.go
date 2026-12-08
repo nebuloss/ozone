@@ -325,7 +325,9 @@ type Site struct {
 	Certificate         string
 	WebsocketUpstream   string
 	TLSInsecureUpstream bool
-	ShortName           bool
+	// Aliases are other names of the site, each redirected to it: a
+	// single label (http://pdf/) or a name under one of the zones.
+	Aliases []string
 	// BlockExploits refuses requests that look like common exploit
 	// probes, as NPM's "Block common exploits".
 	BlockExploits bool
@@ -494,14 +496,14 @@ func readData(ctx context.Context, q querier) (*Data, error) {
 		return nil, err
 	}
 
-	rows, err = q.QueryContext(ctx, `SELECT name, upstream, certificate, websocket_upstream, tls_insecure_upstream, short_name, block_exploits, max_body_mb, redirects, websocket_fallback FROM sites ORDER BY name`)
+	rows, err = q.QueryContext(ctx, `SELECT name, upstream, certificate, websocket_upstream, tls_insecure_upstream, aliases, block_exploits, max_body_mb, redirects, websocket_fallback FROM sites ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		var x Site
-		var redirects string
-		if err := rows.Scan(&x.Name, &x.Upstream, &x.Certificate, &x.WebsocketUpstream, &x.TLSInsecureUpstream, &x.ShortName, &x.BlockExploits, &x.MaxBodyMB, &redirects, &x.WebsocketFallback); err != nil {
+		var redirects, aliases string
+		if err := rows.Scan(&x.Name, &x.Upstream, &x.Certificate, &x.WebsocketUpstream, &x.TLSInsecureUpstream, &aliases, &x.BlockExploits, &x.MaxBodyMB, &redirects, &x.WebsocketFallback); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -511,6 +513,10 @@ func readData(ctx context.Context, q querier) (*Data, error) {
 		}
 		if len(x.Redirects) == 0 {
 			x.Redirects = nil
+		}
+		if err := unlist(aliases, &x.Aliases); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("site %s: aliases: %w", x.Name, err)
 		}
 		d.Sites = append(d.Sites, x)
 	}
@@ -808,15 +814,15 @@ func (t *Tx) DeleteRecord(ctx context.Context, id int64) error {
 
 // AddSite adds a site.
 func (t *Tx) AddSite(ctx context.Context, x Site) error {
-	_, err := t.tx.ExecContext(ctx, `INSERT INTO sites (name, upstream, certificate, websocket_upstream, tls_insecure_upstream, short_name, block_exploits, max_body_mb, redirects, websocket_fallback) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		x.Name, x.Upstream, x.Certificate, x.WebsocketUpstream, x.TLSInsecureUpstream, x.ShortName, x.BlockExploits, x.MaxBodyMB, redirectsJSON(x.Redirects), x.WebsocketFallback)
+	_, err := t.tx.ExecContext(ctx, `INSERT INTO sites (name, upstream, certificate, websocket_upstream, tls_insecure_upstream, aliases, block_exploits, max_body_mb, redirects, websocket_fallback) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		x.Name, x.Upstream, x.Certificate, x.WebsocketUpstream, x.TLSInsecureUpstream, list(x.Aliases), x.BlockExploits, x.MaxBodyMB, redirectsJSON(x.Redirects), x.WebsocketFallback)
 	return constraint(err, "site "+x.Name)
 }
 
 // UpdateSite replaces the site called name (renaming it if x says so).
 func (t *Tx) UpdateSite(ctx context.Context, name string, x Site) error {
-	res, err := t.tx.ExecContext(ctx, `UPDATE sites SET name = ?, upstream = ?, certificate = ?, websocket_upstream = ?, tls_insecure_upstream = ?, short_name = ?, block_exploits = ?, max_body_mb = ?, redirects = ?, websocket_fallback = ? WHERE name = ?`,
-		x.Name, x.Upstream, x.Certificate, x.WebsocketUpstream, x.TLSInsecureUpstream, x.ShortName, x.BlockExploits, x.MaxBodyMB, redirectsJSON(x.Redirects), x.WebsocketFallback, name)
+	res, err := t.tx.ExecContext(ctx, `UPDATE sites SET name = ?, upstream = ?, certificate = ?, websocket_upstream = ?, tls_insecure_upstream = ?, aliases = ?, block_exploits = ?, max_body_mb = ?, redirects = ?, websocket_fallback = ? WHERE name = ?`,
+		x.Name, x.Upstream, x.Certificate, x.WebsocketUpstream, x.TLSInsecureUpstream, list(x.Aliases), x.BlockExploits, x.MaxBodyMB, redirectsJSON(x.Redirects), x.WebsocketFallback, name)
 	if err = constraint(err, "site "+x.Name); err != nil {
 		return err
 	}

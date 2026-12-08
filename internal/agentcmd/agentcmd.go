@@ -307,24 +307,40 @@ func StatusConfig(ctx context.Context, c *agentcfg.Config, now time.Time) (*Repo
 	var jobs []func(*Report)
 	for _, s := range c.Sites {
 		jobs = append(jobs, func(r *Report) {
-			if z, _ := c.ZoneOf(s.Name); c.DNS != nil && z.DNS != agentcfg.DNSNone {
+			lookup := func(name string) {
+				if z, _ := c.ZoneOf(name); c.DNS == nil || z.DNS == agentcfg.DNSNone {
+					return
+				}
 				var ans struct {
 					Rcode  string   `json:"rcode"`
 					Values []string `json:"values"`
 				}
-				switch err := a.getJSON(ctx, "/ozone/lookup?"+url.Values{"name": {s.Name}, "type": {qtype}}.Encode(), &ans); {
+				switch err := a.getJSON(ctx, "/ozone/lookup?"+url.Values{"name": {name}, "type": {qtype}}.Encode(), &ans); {
 				case err != nil:
-					r.check(false, s.Name, "DNS: %v", err)
+					r.check(false, name, "DNS: %v", err)
 				case contains(ans.Values, c.Address):
-					r.check(true, s.Name, "DNS answers %s", c.Address)
+					r.check(true, name, "DNS answers %s", c.Address)
 				default:
-					r.check(false, s.Name, "DNS answers %s %v, want %s", ans.Rcode, ans.Values, c.Address)
+					r.check(false, name, "DNS answers %s %v, want %s", ans.Rcode, ans.Values, c.Address)
 				}
 			}
+			lookup(s.Name)
 			if !s.HTTPS() {
 				r.add(Info, s.Name, "plain HTTP, no certificate")
 			} else {
-				siteCert(ctx, a, r, s, https, now)
+				siteCert(ctx, a, r, s, s.Name, https, now)
+			}
+			// Full-name aliases: their record, and their certificate on an
+			// HTTPS site. A single label has neither.
+			for _, al := range s.Aliases {
+				if !strings.Contains(al, ".") {
+					r.add(Info, al, "alias of %s, http://%s/ only", s.Name, al)
+					continue
+				}
+				lookup(al)
+				if s.HTTPS() {
+					siteCert(ctx, a, r, s, al, https, now)
+				}
 			}
 			for _, u := range []string{s.Upstream, s.WebsocketUpstream} {
 				if u != "" {
@@ -388,27 +404,28 @@ func StatusConfig(ctx context.Context, c *agentcfg.Config, now time.Time) (*Repo
 	return r, nil
 }
 
-// siteCert checks the certificate served for the site.
-func siteCert(ctx context.Context, a *admin, r *Report, s *agentcfg.Site, https string, now time.Time) {
+// siteCert checks the certificate served for name, the site's or an
+// alias.
+func siteCert(ctx context.Context, a *admin, r *Report, s *agentcfg.Site, name, https string, now time.Time) {
 	var cert struct {
 		DNSNames []string  `json:"dns_names"`
 		NotAfter time.Time `json:"not_after"`
 		Covers   bool      `json:"covers"`
 		Error    string    `json:"error"`
 	}
-	switch err := a.getJSON(ctx, "/ozone/certificate?"+url.Values{"sni": {s.Name}, "addr": {https}}.Encode(), &cert); {
+	switch err := a.getJSON(ctx, "/ozone/certificate?"+url.Values{"sni": {name}, "addr": {https}}.Encode(), &cert); {
 	case err != nil:
-		r.check(false, s.Name, "certificate: %v", err)
+		r.check(false, name, "certificate: %v", err)
 	case cert.Error != "":
-		r.check(false, s.Name, "certificate not served: %s", cert.Error)
+		r.check(false, name, "certificate not served: %s", cert.Error)
 	case !cert.Covers:
-		r.check(false, s.Name, "certificate doesn't cover it (covers %v)", cert.DNSNames)
+		r.check(false, name, "certificate doesn't cover it (covers %v)", cert.DNSNames)
 	case cert.NotAfter.Before(now):
-		r.check(false, s.Name, "certificate expired on %s", cert.NotAfter.Format(time.DateOnly))
+		r.check(false, name, "certificate expired on %s", cert.NotAfter.Format(time.DateOnly))
 	case cert.NotAfter.Sub(now) < ExpiryWarning:
-		r.check(false, s.Name, "certificate expires on %s", cert.NotAfter.Format(time.DateOnly))
+		r.check(false, name, "certificate expires on %s", cert.NotAfter.Format(time.DateOnly))
 	default:
-		r.check(true, s.Name, "certificate %s valid until %s", s.Certificate, cert.NotAfter.Format(time.DateOnly))
+		r.check(true, name, "certificate %s valid until %s", s.Certificate, cert.NotAfter.Format(time.DateOnly))
 	}
 }
 
