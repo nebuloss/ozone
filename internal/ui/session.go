@@ -20,8 +20,10 @@ import (
  */
 
 type agentRef struct {
-	Name    string `json:"name"`
-	Address string `json:"address"`
+	Name string `json:"name"`
+	// Address is left out before login: the login page names the agent
+	// only.
+	Address string `json:"address,omitempty"`
 }
 
 type sessionJSON struct {
@@ -30,6 +32,14 @@ type sessionJSON struct {
 	Version string    `json:"version"`
 	Agent   *agentRef `json:"agent"`
 	DNS     bool      `json:"dns"`
+}
+
+// agentName is the agent without its address, for the signed out.
+func (s *Server) agentName() *agentRef {
+	if a := s.agentRef(); a != nil {
+		return &agentRef{Name: a.Name}
+	}
+	return nil
 }
 
 func (s *Server) agentRef() *agentRef {
@@ -64,9 +74,10 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusUnauthorized, struct {
 		Error          string    `json:"error"`
 		Agent          *agentRef `json:"agent"`
+		Version        string    `json:"version"`
 		NeedsSetup     bool      `json:"needs_setup"`
 		MinPasswordLen int       `json:"min_password_len"`
-	}{"not logged in", s.agentRef(), errors.Is(err, store.ErrNoAdmin), MinPasswordLen})
+	}{"not logged in", s.agentName(), s.cfg.Version, errors.Is(err, store.ErrNoAdmin), MinPasswordLen})
 }
 
 type credentials struct {

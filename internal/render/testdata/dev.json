@@ -106,6 +106,22 @@
                     {
                       "handle": [
                         {
+                          "handler": "vars",
+                          "log_skip": true
+                        }
+                      ],
+                      "match": [
+                        {
+                          "path": [
+                            "/api/logs",
+                            "/api/events"
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "handle": [
+                        {
                           "handler": "reverse_proxy",
                           "transport": {
                             "keep_alive": {

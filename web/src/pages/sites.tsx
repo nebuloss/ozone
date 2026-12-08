@@ -507,7 +507,7 @@ export function SitePage({ name, onChange }: { name?: string; onChange: () => vo
       {s && <SiteStatus site={s} group={group} checkedAt={checks.data?.checked_at} />}
 
       {error && <Banner tone="error" className="mb-4">{error}</Banner>}
-      <form onSubmit={submit} className="grid gap-4">
+      <form onSubmit={submit} className="grid gap-4" data-tracked data-unsaved={dirty || undefined}>
         <Card>
           <h3 className="m-0 text-base font-medium">Where</h3>
           <p className="mt-1 mb-4 text-on-surface-variant">The name clients use, and where the agent forwards them.</p>

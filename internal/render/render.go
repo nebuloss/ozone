@@ -225,6 +225,15 @@ func siteRoutes(s *agentcfg.Site) []obj {
 			"terminal": true,
 		})
 	}
+	// The web UI's own live reads stay out of the access log: the Requests
+	// page reads the log again for each new entry, and each read would be
+	// one more entry, and so on, forever.
+	if s.UISite() {
+		out = append(out, obj{
+			"match":  []obj{{"path": []string{"/api/logs", "/api/events"}}},
+			"handle": []obj{{"handler": "vars", "log_skip": true}},
+		})
+	}
 	if s.BlockExploits {
 		out = append(out, obj{
 			"match": []obj{

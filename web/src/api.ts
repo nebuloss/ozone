@@ -1,8 +1,10 @@
+import { noteServedBuild } from './update'
 /* The API, typed. Every call goes through request(), which adds the CSRF
    header to changes and turns a non-2xx answer into an ApiError carrying
    the server's message, so a page can show it as it is. */
 
-export type AgentRef = { name: string; address: string }
+/** The address is left out before login. */
+export type AgentRef = { name: string; address?: string }
 
 export type Session = {
   user: string
@@ -13,7 +15,7 @@ export type Session = {
 }
 
 /** What GET /api/session says when nobody is signed in. */
-export type SignedOut = { agent: AgentRef | null; needs_setup?: boolean; min_password_len?: number }
+export type SignedOut = { agent: AgentRef | null; version?: string; needs_setup?: boolean; min_password_len?: number }
 
 export type Cert = {
   name: string
@@ -231,6 +233,7 @@ async function request<T>(method: string, path: string, body?: unknown, quiet401
     body: body === undefined ? undefined : JSON.stringify(body),
     credentials: 'same-origin',
   })
+  noteServedBuild(res.headers.get('X-Ozone-UI'))
   if (res.status === 204) return undefined as T
   const text = await res.text()
   let data: unknown = undefined

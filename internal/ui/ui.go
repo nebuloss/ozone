@@ -28,6 +28,7 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -77,11 +78,15 @@ type Server struct {
 	cfg      Config
 	sessions *sessions
 	web      fs.FS
-	checks   *checker
-	hub      *live.Hub
-	mux      *http.ServeMux
-	mu       sync.Mutex // one change at a time
-	seen     seen       // when each notice was first worked out
+	// build is the script the served index.html loads, content-hashed:
+	// every answer carries it (X-Ozone-UI), so an open tab knows when it
+	// runs an older build.
+	build  string
+	checks *checker
+	hub    *live.Hub
+	mux    *http.ServeMux
+	mu     sync.Mutex // one change at a time
+	seen   seen       // when each notice was first worked out
 
 	// hash is the account's password hash as this process last knew it:
 	// when the database's differs (`ozone passwd` ran), every session ends.
@@ -103,6 +108,11 @@ func New(cfg Config) (*Server, error) {
 	s := &Server{cfg: cfg, sessions: newSessions(), web: cfg.Web, hub: live.New()}
 	if s.web == nil {
 		s.web, _ = fs.Sub(webdist, "webdist")
+	}
+	if index, err := fs.ReadFile(s.web, "index.html"); err == nil {
+		if m := moduleScript.FindSubmatch(index); m != nil {
+			s.build = string(m[1])
+		}
 	}
 	if a, err := cfg.Store.Admin(context.Background()); err == nil {
 		s.hash = a.Hash
@@ -168,8 +178,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "same-origin")
+	if s.build != "" {
+		h.Set("X-Ozone-UI", s.build)
+	}
 	s.mux.ServeHTTP(w, r)
 }
+
+// moduleScript finds the app's script in index.html.
+var moduleScript = regexp.MustCompile(`<script[^>]*type="module"[^>]*src="([^"]+)"`)
 
 // --- frontend
 

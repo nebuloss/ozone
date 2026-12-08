@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, ApiError, type AgentRef, type Session, type SignedOut } from '../api'
-import { Icon, Mark } from '../icons'
+import { GitHubLink, Icon, Mark } from '../icons'
 import { Banner, Field, FilledButton } from '../kit'
 import ThemeToggle from '../theme-toggle'
 
@@ -9,6 +9,7 @@ export function Login({ onLogin }: { onLogin: (s: Session) => void }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [agent, setAgent] = useState<AgentRef | null>(null)
+  const [version, setVersion] = useState('')
   // No account yet: it is set on the agent, never from a browser.
   const [noAccount, setNoAccount] = useState(false)
 
@@ -19,6 +20,7 @@ export function Login({ onLogin }: { onLogin: (s: Session) => void }) {
       if (e instanceof ApiError && typeof e.body === 'object' && e.body !== null && 'agent' in e.body) {
         const out = e.body as SignedOut
         setAgent(out.agent)
+        setVersion(out.version ?? '')
         setNoAccount(out.needs_setup === true)
       }
     })
@@ -39,10 +41,17 @@ export function Login({ onLogin }: { onLogin: (s: Session) => void }) {
   }
 
   return (
-    <main className="flex min-h-dvh items-center justify-center bg-[radial-gradient(1200px_600px_at_10%_-10%,color-mix(in_srgb,var(--color-primary)_18%,transparent),transparent_60%),radial-gradient(900px_500px_at_110%_110%,color-mix(in_srgb,var(--color-tertiary)_14%,transparent),transparent_60%)] px-4 py-6">
-      <div className="absolute top-3 right-3">
-        <ThemeToggle />
-      </div>
+    <main className="flex min-h-dvh flex-col bg-[radial-gradient(1200px_600px_at_10%_-10%,color-mix(in_srgb,var(--color-primary)_18%,transparent),transparent_60%),radial-gradient(900px_500px_at_110%_110%,color-mix(in_srgb,var(--color-tertiary)_14%,transparent),transparent_60%)] px-4 pt-4 pb-6">
+      <header className="mx-auto flex w-full max-w-[110rem] items-center justify-between gap-4 sm:px-2">
+        <span className="text-sm text-on-surface-variant">
+          ozone{version && <span className="ml-2 font-mono text-xs">{version}</span>}
+        </span>
+        <div className="flex items-center gap-2">
+          <GitHubLink />
+          <ThemeToggle />
+        </div>
+      </header>
+      <div className="flex flex-1 items-center justify-center py-6">
       <form onSubmit={submit} className="w-full max-w-[400px] rounded-[var(--radius-md3-xl)] bg-surface-low px-7 pt-8 pb-7 shadow-md">
         <div className="mb-6 flex flex-col items-center gap-2 text-center">
           <Mark className="size-14" />
@@ -50,7 +59,7 @@ export function Login({ onLogin }: { onLogin: (s: Session) => void }) {
           {agent && (
             <span className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-md3-s)] bg-secondary-container px-3 font-medium text-on-secondary-container">
               <Icon name="dns" className="size-[18px]" />
-              {agent.name} <span className="font-mono font-normal opacity-85">{agent.address}</span>
+              {agent.name}
             </span>
           )}
         </div>
@@ -69,6 +78,7 @@ export function Login({ onLogin }: { onLogin: (s: Session) => void }) {
           {busy ? 'Checking…' : 'Log in'}
         </FilledButton>
       </form>
+      </div>
     </main>
   )
 }
