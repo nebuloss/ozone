@@ -640,7 +640,7 @@ export function useOnChange(on: readonly Topic[] | undefined, tick: () => Promis
     }
     const off = liveStream.on(key.split(',') as Topic[], () => void fire())
     const floor = window.setInterval(() => {
-      if (!liveStream.live && document.visibilityState === 'visible') void fire()
+      if (liveStream.enabled && !liveStream.live && document.visibilityState === 'visible') void fire()
     }, 30_000)
     return () => {
       off()
@@ -733,6 +733,13 @@ export function useLive() {
   const [live, setLive] = useState(liveStream.live)
   useEffect(() => liveStream.watch(setLive), [])
   return live
+}
+
+/** The Live switch, and the way to flip it. */
+export function useLiveSwitch(): [boolean, (on: boolean) => void] {
+  const [on, setOn] = useState(liveStream.enabled)
+  useEffect(() => liveStream.watch(() => setOn(liveStream.enabled)), [])
+  return [on, (v: boolean) => liveStream.setEnabled(v)]
 }
 
 export function fmtDay(iso: string | null | undefined) {

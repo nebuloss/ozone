@@ -119,14 +119,6 @@
                           "handler": "vars",
                           "log_skip": true
                         }
-                      ],
-                      "match": [
-                        {
-                          "path": [
-                            "/api/logs",
-                            "/api/events"
-                          ]
-                        }
                       ]
                     },
                     {

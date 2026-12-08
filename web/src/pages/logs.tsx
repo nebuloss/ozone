@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, type LogEntry } from '../api'
 import { Icon } from '../icons'
-import { Banner, Chip, Dialog, Empty, PageHeader, SearchField, SectionTitle, Segmented, Spinner, TextButton, TonalButton, useLive, useOnChange } from '../kit'
+import { Banner, Chip, Dialog, Empty, PageHeader, SearchField, SectionTitle, Segmented, Spinner, TextButton, TonalButton, useLive, useLiveSwitch, useOnChange } from '../kit'
 import { READS } from '../live'
 import { Link, siteHref } from '../router'
 
@@ -61,6 +61,8 @@ function useLog(paused: boolean) {
   const [error, setError] = useState('')
   const [waiting, setWaiting] = useState(0)
   const state = useRef({ boot: '', last: 0 })
+  const [updatedAt, setUpdatedAt] = useState(0)
+  const [refreshing, setRefreshing] = useState(false)
 
   const reset = useCallback(async () => {
     const p = await api.logs()
@@ -68,6 +70,7 @@ function useLog(paused: boolean) {
     setRows([...p.entries].reverse())
     setWaiting(0)
     setError('')
+    setUpdatedAt(Date.now())
   }, [])
 
   useEffect(() => {
@@ -76,8 +79,10 @@ function useLog(paused: boolean) {
 
   const poll = useCallback(async () => {
     if (rows === null) return
+    setRefreshing(true)
     try {
       const p = await api.logs(state.current.last)
+      setUpdatedAt(Date.now())
       if (p.boot !== state.current.boot) {
         // The agent restarted: its log started over.
         await reset()
@@ -93,16 +98,34 @@ function useLog(paused: boolean) {
       setError('')
     } catch {
       // Keep what is on screen; the next notice tries again.
+    } finally {
+      setRefreshing(false)
     }
   }, [rows, paused, reset])
 
   useOnChange(READS.logs, poll)
-  return { rows, error, waiting, clearWaiting: () => setWaiting(0) }
+  return { rows, error, waiting, clearWaiting: () => setWaiting(0), updatedAt, refreshing, refresh: poll }
+}
+
+/** When the list was last read, after claudication's freshness line. */
+function Freshness({ updatedAt, refreshing, note }: { updatedAt: number; refreshing: boolean; note: string }) {
+  const [, tick] = useState(0)
+  useEffect(() => {
+    const t = window.setInterval(() => tick((n) => n + 1), 1000)
+    return () => window.clearInterval(t)
+  }, [])
+  const ago = Math.max(0, Math.round((Date.now() - updatedAt) / 1000))
+  const when = updatedAt === 0 ? '' : refreshing ? 'updating…' : ago < 2 ? 'updated just now' : ago < 120 ? `updated ${ago} s ago` : `updated ${Math.round(ago / 60)} min ago`
+  return (
+    <span className="text-sm whitespace-nowrap text-on-surface-variant" aria-live="polite">
+      {[when, note].filter(Boolean).join(' · ')}
+    </span>
+  )
 }
 
 export function Logs({ host }: { host?: string }) {
   const [paused, setPaused] = useState(false)
-  const { rows, error, waiting, clearWaiting } = useLog(paused)
+  const { rows, error, waiting, clearWaiting, updatedAt, refreshing, refresh } = useLog(paused)
   // While paused, the rows on screen stay as they were: new ones are held.
   const [frozen, setFrozen] = useState<LogEntry[] | null>(null)
   const [kind, setKind] = useState<Kind>(host ? 'http' : 'all')
@@ -111,6 +134,7 @@ export function Logs({ host }: { host?: string }) {
   const [q, setQ] = useState('')
   const [open, setOpen] = useState<LogEntry | null>(null)
   const live = useLive()
+  const [on] = useLiveSwitch()
 
   const pause = (p: boolean) => {
     setPaused(p)
@@ -154,10 +178,10 @@ export function Logs({ host }: { host?: string }) {
         }
         actions={
           <>
-            <span className={`inline-flex items-center gap-2 text-sm ${live && !paused ? 'text-primary' : 'text-on-surface-variant'}`}>
-              <span className={`size-2 rounded-full ${live && !paused ? 'animate-pulse bg-primary' : 'bg-on-surface-variant/50'}`} aria-hidden />
-              {paused ? 'Paused' : live ? 'Live' : 'Reconnecting…'}
-            </span>
+            <Freshness updatedAt={updatedAt} refreshing={refreshing} note={paused ? 'paused' : !on ? 'Live is off' : live ? '' : 'reconnecting'} />
+            <TextButton icon="refresh" onClick={() => void refresh()} disabled={refreshing || rows === null}>
+              Refresh
+            </TextButton>
             <TonalButton icon={paused ? 'play' : 'pause'} onClick={() => pause(!paused)}>
               {paused ? (waiting > 0 ? `Resume (${waiting} new)` : 'Resume') : 'Pause'}
             </TonalButton>

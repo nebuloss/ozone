@@ -32,6 +32,27 @@ const SETTLE_MS = 50
 const GATHER_MS = 30
 const RETRY_MS = 5000
 
+/**
+ * The least time between two reads for a topic, as claudication's request
+ * list polls every 10 s: the access log changes with every request, and a
+ * read per entry is a request per request. Notices that come sooner are
+ * gathered into one read when the time is up. Other topics change when
+ * someone edits something, and are read at once.
+ */
+const PACE_MS: Partial<Record<Topic, number>> = { logs: 10_000 }
+
+const LIVE_KEY = 'ozone.live'
+const LIVE_EVENT = 'ozone:live'
+
+/** The Live switch, on unless turned off; one setting for every tab. */
+function readEnabled() {
+  try {
+    return window.localStorage.getItem(LIVE_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+
 class LiveStream {
   private listeners = new Set<Listener>()
   private source: EventSource | null = null
@@ -43,12 +64,40 @@ class LiveStream {
   private gather = 0
   private watchers = new Set<(live: boolean) => void>()
   private connected = false
+  private on_ = readEnabled()
+  private last = new Map<Topic, number>()
+  private paced = new Map<Topic, number>()
 
   constructor(private url: string) {
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') this.fireAll()
+      if (document.visibilityState === 'visible' && this.on_) this.fireAll()
       this.schedule()
     })
+    const sync = () => {
+      const v = readEnabled()
+      if (v === this.on_) return
+      this.on_ = v
+      // Back on: what changed meanwhile is read once.
+      if (v) this.fireAll()
+      for (const w of this.watchers) w(this.connected)
+      this.schedule()
+    }
+    window.addEventListener(LIVE_EVENT, sync)
+    window.addEventListener('storage', sync)
+  }
+
+  /** The Live switch: off, nothing reads by itself. */
+  get enabled() {
+    return this.on_
+  }
+
+  setEnabled(on: boolean) {
+    try {
+      window.localStorage.setItem(LIVE_KEY, on ? 'on' : 'off')
+    } catch {
+      // Not remembered, but this tab still follows it.
+    }
+    window.dispatchEvent(new Event(LIVE_EVENT))
   }
 
   /** Call fn when any of topics changes; returns the way to stop. */
@@ -98,7 +147,7 @@ class LiveStream {
    * which keeps the UI reading the agent's, is dropped once unwatched.
    */
   private wanted(): string {
-    if (document.visibilityState === 'hidden') return ''
+    if (document.visibilityState === 'hidden' || !this.on_) return ''
     const set = new Set<Topic>()
     for (const t of this.opened.split(',')) if (t !== '' && t !== 'logs') set.add(t as Topic)
     for (const l of this.listeners) for (const t of l.topics) set.add(t)
@@ -142,6 +191,23 @@ class LiveStream {
   }
 
   private fire(t: Topic) {
+    const pace = PACE_MS[t]
+    if (pace !== undefined) {
+      const wait = (this.last.get(t) ?? 0) + pace - Date.now()
+      if (wait > 0) {
+        // Once, when the time is up, for every notice until then.
+        if (!this.paced.has(t))
+          this.paced.set(
+            t,
+            window.setTimeout(() => {
+              this.paced.delete(t)
+              if (this.on_ && document.visibilityState === 'visible') this.fire(t)
+            }, wait),
+          )
+        return
+      }
+      this.last.set(t, Date.now())
+    }
     for (const l of this.listeners) if (l.topics.includes(t)) this.due.add(l)
     this.tell()
   }
