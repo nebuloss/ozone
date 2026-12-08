@@ -44,7 +44,7 @@
                 {
                   "host": [
                     "forgejo.dev.patapouf.club",
-                    "proxy.dev.patapouf.club"
+                    "ozone.dev.patapouf.club"
                   ]
                 }
               ],
@@ -127,7 +127,7 @@
               "match": [
                 {
                   "host": [
-                    "proxy.dev.patapouf.club"
+                    "ozone.dev.patapouf.club"
                   ]
                 }
               ],
@@ -144,7 +144,7 @@
               "match": {
                 "sni": [
                   "forgejo.dev.patapouf.club",
-                  "proxy.dev.patapouf.club"
+                  "ozone.dev.patapouf.club"
                 ]
               }
             }

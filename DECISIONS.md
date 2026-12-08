@@ -3,6 +3,26 @@
 Every deviation from PLAN.md, and every choice the plan leaves open, with
 the reason. Newest first.
 
+## 2026-12-08: the web UI's listen address is a setting, `ui.listen`
+
+- **Moving the UI behind the agent was implicit**: a `ui` section switched
+  `ozone ui` from 0.0.0.0:2080 to 127.0.0.1:2080 in one step, with no way
+  to keep the direct port during the move or to keep a fresh agent's UI on
+  the console only. `ui.listen` now says it, with the old behaviour as
+  each stage's default (README, "The web UI", has the table).
+- **A `ui` section without a name is allowed**, for `listen` alone; a
+  certificate or `allow` without a name is refused, since nothing is
+  published. The published site's upstream follows `listen` (loopback when
+  it listens on every address).
+- **The Configuration page says when the UI still answers past the
+  agent**, so a transitional `listen: 0.0.0.0:2080` isn't forgotten.
+- **The UI's names are `ozone.<zone>`** (ozone.patapouf.club,
+  ozone.dev.patapouf.club, ozone.admin.patapouf.club), not NPM's `proxy.`.
+- **On boot the agent binds its address before DHCP has given it**
+  (`ip_nonlocal_bind`, set by the unit): on 2026-12-07 srv-agent came up on
+  its old address after the switch and every `patapouf.club` name failed
+  until someone ran `ozone apply`.
+
 ## 2026-12-04: what the UI edits is in a database
 
 Replaces "one configuration file, edited by the UI" (same day), which

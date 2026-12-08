@@ -30,3 +30,5 @@ certificates:
 sites:
   - {name: pve.admin.patapouf.club, upstream: "https://10.0.0.2:8006", certificate: admin, tls_insecure_upstream: true}
   - {name: unifi.admin.patapouf.club, upstream: "https://10.0.0.3:11443", certificate: admin, tls_insecure_upstream: true}
+# The web UI, published by the agent itself. `ozone ui` listens on 127.0.0.1.
+ui: {name: ozone.admin.patapouf.club, certificate: admin}

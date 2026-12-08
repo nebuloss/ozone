@@ -123,9 +123,18 @@ func (s *Server) configView(w http.ResponseWriter, r *http.Request, _ *session) 
 
 	add("Web UI", "address", c.UIURL(), "running", "Where this UI is reached.", "")
 	add("Web UI", "version", s.cfg.Version, "running", "The build of ozone running the UI; the agent runs the same binary.", "")
-	if c.UI == nil {
-		add("Web UI", "ui", "listens on "+c.UIListen()+" over plain HTTP", "default", "No ui section: the UI is reached on port 2080 of every address, like NPM's port 81.", "")
-	} else {
+	listenSrc := "default"
+	if c.UI != nil && c.UI.Listen != "" {
+		listenSrc = "file"
+	}
+	listenHelp := "Where the UI listens over plain HTTP. Published, it defaults to 127.0.0.1:2080 so the agent's HTTPS site is the only way in; set ui.listen to change it, then restart ozone-ui."
+	if c.UIPublished() && c.UIOpen() {
+		listenHelp = "Still answers directly, past the agent's HTTPS site: remove ui.listen from config.yaml once the name works, then restart ozone-ui."
+	} else if !c.UIPublished() {
+		listenHelp = "Not published by the agent: reached over plain HTTP on this address, like NPM's port 81. Set ui.name and ui.certificate to publish it over HTTPS."
+	}
+	add("Web UI", "ui.listen", c.UIListen(), listenSrc, listenHelp, "")
+	if c.UIPublished() {
 		add("Web UI", "ui.name", c.UI.Name, "file", "The UI's own site, published by the agent over HTTPS.", "/sites/"+c.UI.Name)
 		add("Web UI", "ui.certificate", c.UI.Certificate, "file", "The certificate it is served with.", "/certificates/"+c.UI.Certificate)
 		allow := join(c.UI.Allow)

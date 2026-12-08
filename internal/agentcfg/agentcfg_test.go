@@ -186,8 +186,8 @@ func TestValidationErrors(t *testing.T) {
 			c.Records = append(c.Records, Record{Name: "Forgejo.dev.patapouf.club", Type: "A", Value: "192.0.2.1"})
 		}, "record forgejo.dev.patapouf.club: forgejo.dev.patapouf.club is the name of site forgejo.dev.patapouf.club"},
 		{"record with the UI site's name", "dev", func(c *Config) {
-			c.Records = append(c.Records, Record{Name: "proxy.dev.patapouf.club", Type: "CNAME", Value: "x.example.org"})
-		}, "is the name of site proxy.dev.patapouf.club"},
+			c.Records = append(c.Records, Record{Name: "ozone.dev.patapouf.club", Type: "CNAME", Value: "x.example.org"})
+		}, "is the name of site ozone.dev.patapouf.club"},
 		{"record name", "dev", func(c *Config) { c.Records[0].Name = "a..b" }, `record "a..b": not a name`},
 	}
 	for _, tt := range tests {
@@ -400,6 +400,51 @@ func TestUISection(t *testing.T) {
 	s := c.Site("proxy.patapouf.club")
 	if s == nil || !s.UISite() || s.Upstream != "http://127.0.0.1:2080" || s.Certificate != "home" {
 		t.Fatalf("ui site: %+v", s)
+	}
+	if c.UIOpen() {
+		t.Error("published with the default listen: open")
+	}
+
+	// The stages of ui.listen: console only, then published while the
+	// direct port stays open, on another port.
+	for _, x := range []struct {
+		extra, listen, url, upstream string
+		open                         bool
+	}{
+		{"ui: {listen: 127.0.0.1:2080}\n", "127.0.0.1:2080", "http://127.0.0.1:2080/", "", false},
+		{"ui: {listen: 0.0.0.0:8081}\n", "0.0.0.0:8081", "http://10.0.10.1:8081/", "", true},
+		{"ui: {name: ozone.patapouf.club, certificate: home, listen: 0.0.0.0:2080}\n", "0.0.0.0:2080", "https://ozone.patapouf.club/", "http://127.0.0.1:2080", true},
+		{"ui: {name: ozone.patapouf.club, certificate: home, listen: 127.0.0.1:9000}\n", "127.0.0.1:9000", "https://ozone.patapouf.club/", "http://127.0.0.1:9000", false},
+		{"ui: {name: ozone.patapouf.club, certificate: home, listen: \"[::1]:2080\"}\n", "[::1]:2080", "https://ozone.patapouf.club/", "http://[::1]:2080", false},
+	} {
+		c, err := load(x.extra)
+		if err != nil {
+			t.Fatalf("%s: %v", x.extra, err)
+		}
+		if c.UIListen() != x.listen || c.UIURL() != x.url || c.UIOpen() != x.open {
+			t.Errorf("%s: listen %s url %s open %v", x.extra, c.UIListen(), c.UIURL(), c.UIOpen())
+		}
+		s := c.Site("ozone.patapouf.club")
+		if x.upstream == "" {
+			if s != nil {
+				t.Errorf("%s: published without a name", x.extra)
+			}
+		} else if s == nil || s.Upstream != x.upstream {
+			t.Errorf("%s: ui site %+v", x.extra, s)
+		}
+	}
+	for extra, want := range map[string]string{
+		"ui: {listen: 2080}\n":                                                      "is not an address and a port",
+		"ui: {listen: \"localhost:2080\"}\n":                                        "is not an address and a port",
+		"ui: {listen: 127.0.0.1:0}\n":                                               "is not an address and a port",
+		"ui: {certificate: home}\n":                                                 "a certificate without a name",
+		"ui: {listen: 0.0.0.0:2080, allow: [10.0.0.0/24]}\n":                        "allow applies to the published UI",
+		"ui: {name: ozone.patapouf.club, listen: 127.0.0.1:2080}\n":                 "a certificate is required with a name",
+		"ui: {name: ozone.patapouf.club, certificate: home, listen: 0.0.0.0:443}\n": "collides with the agent",
+	} {
+		if _, err := load(extra); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", extra, err, want)
+		}
 	}
 
 	for extra, want := range map[string]string{

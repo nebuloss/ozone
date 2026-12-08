@@ -221,7 +221,7 @@ func (s *Server) getSite(w http.ResponseWriter, r *http.Request, _ *session) {
 // sets: it isn't in the database.
 func (s *Server) uiSite(names ...string) error {
 	f, err := agentcfg.LoadFile(s.cfg.ConfigPath)
-	if err != nil || f.UI == nil {
+	if err != nil || f.UI == nil || f.UI.Name == "" {
 		return nil
 	}
 	for _, n := range names {

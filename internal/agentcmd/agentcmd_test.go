@@ -227,14 +227,18 @@ func TestStatusProblems(t *testing.T) {
 		"FAIL vault.patapouf.club: DNS answers NOERROR [], want 10.0.10.1",
 		"FAIL vault.patapouf.club: certificate expires on 2026-11-30",
 		"FAIL vault.patapouf.club: upstream 10.0.10.7:8000 unreachable: connection refused",
-		"4 problem(s)",
+		// The web UI's own site is checked like the others.
+		"FAIL ozone.patapouf.club: DNS answers NOERROR [], want 10.0.10.1",
+		"FAIL ozone.patapouf.club: certificate expires on 2026-11-30",
+		"ok   ozone.patapouf.club: upstream 127.0.0.1:2080 reachable",
+		"6 problem(s)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
 	}
-	if n != 4 {
-		t.Errorf("%d problems, want 4", n)
+	if n != 6 {
+		t.Errorf("%d problems, want 6", n)
 	}
 }
 
@@ -392,7 +396,7 @@ func TestImport(t *testing.T) {
 			t.Errorf("%s still in:\n%s", gone, stripped)
 		}
 	}
-	for _, kept := range []string{"# dev-agent (DEV): the dev services.", "certificates:\n  # Certimate's files", "# The web UI, published by the agent itself", "ui: {name: proxy.dev.patapouf.club, certificate: dev}"} {
+	for _, kept := range []string{"# dev-agent (DEV): the dev services.", "certificates:\n  # Certimate's files", "# The web UI, published by the agent itself", "ui: {name: ozone.dev.patapouf.club, certificate: dev}"} {
 		if !strings.Contains(string(stripped), kept) {
 			t.Errorf("%q lost:\n%s", kept, stripped)
 		}

@@ -35,10 +35,10 @@ func init() {
 			"config.yaml itself (the agent, the certificates, the ui section) is shown, never written. " +
 			"Its one account is set with `ozone passwd` on the agent, never from the web. " +
 			"With a ui section in config.yaml (name and certificate), the agent publishes it over HTTPS and it listens on 127.0.0.1:2080; " +
-			"without one, it listens on 0.0.0.0:2080 over plain HTTP, like NPM's port 81, until a name is set. Restart it after changing the ui section.",
+			"without one, it listens on 0.0.0.0:2080 over plain HTTP, like NPM's port 81, until a name is set. ui.listen in config.yaml sets the address explicitly. Restart it after changing the ui section.",
 		CobraFunc: func(cmd *cobra.Command) {
 			f := cmd.Flags()
-			f.String("listen", "", "address to listen on (default: 127.0.0.1:2080 when config.yaml publishes the UI as a site, 0.0.0.0:2080 otherwise)")
+			f.String("listen", "", "address to listen on (default: ui.listen in config.yaml, else 127.0.0.1:2080 when it publishes the UI as a site, 0.0.0.0:2080 otherwise)")
 			f.StringP("config", "c", agentcfg.DefaultConfig, "the agent's config.yaml")
 			cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 				listen, _ := f.GetString("listen")

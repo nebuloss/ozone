@@ -23,6 +23,7 @@ import (
 	"net/netip"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 
 	"codeberg.org/miekg/dns/dnsutil"
@@ -76,39 +77,98 @@ type Config struct {
 	Sites   []*Site
 }
 
-// UI is how the web UI is reached.
+// UI is how the web UI is reached. It goes through two stages, each set
+// here rather than guessed:
+//
+//   - not published (no name): `ozone ui` listens on Listen, by default
+//     0.0.0.0:2080 over plain HTTP, like NPM's port 81. Set Listen to
+//     127.0.0.1:2080 to keep it to the console (an SSH tunnel);
+//   - published (name and certificate): the agent serves it as its own
+//     HTTPS site, e.g. ozone.patapouf.club, and Listen defaults to
+//     127.0.0.1:2080 so the agent is the only way in. During the move,
+//     `listen: 0.0.0.0:2080` keeps the direct port open as well; remove
+//     it once the name works.
+//
+// `ozone ui` reads Listen when it starts: restart ozone-ui after a change.
 type UI struct {
-	// Name is the UI's own site, e.g. proxy.dev.patapouf.club.
-	Name string `yaml:"name"`
-	// Certificate serves it over HTTPS; required, the UI takes a password.
-	Certificate string `yaml:"certificate"`
+	// Name is the UI's own site, e.g. ozone.patapouf.club. Empty: not
+	// published by the agent.
+	Name string `yaml:"name,omitempty"`
+	// Certificate serves it over HTTPS; required with a name, the UI
+	// takes a password.
+	Certificate string `yaml:"certificate,omitempty"`
+	// Listen is the address and port `ozone ui` listens on. Default
+	// 127.0.0.1:2080 with a name, 0.0.0.0:2080 without.
+	Listen string `yaml:"listen,omitempty"`
 	// Allow lists the clients (address or CIDR) that may reach it; others
 	// get 403 before the login page. Empty: every client the firewall lets
 	// through. An agent whose sites USER reaches lists ADMIN and VPN here.
 	Allow []string `yaml:"allow,omitempty"`
 }
 
-// UI listen addresses: behind the agent when it publishes the UI, on
-// every address otherwise.
+// UI listen addresses by default: behind the agent when it publishes the
+// UI, on every address otherwise.
 const (
 	UILocalListen = "127.0.0.1:2080"
 	UIOpenListen  = "0.0.0.0:2080"
 )
 
-// UIListen is where `ozone ui` listens.
+// UIPublished says whether the agent serves the UI under its own name.
+func (c *Config) UIPublished() bool { return c.UI != nil && c.UI.Name != "" }
+
+// UIListen is where `ozone ui` listens: ui.listen, or the default for the
+// stage the ui section is in.
 func (c *Config) UIListen() string {
-	if c.UI != nil {
+	switch {
+	case c.UI != nil && c.UI.Listen != "":
+		return c.UI.Listen
+	case c.UIPublished():
 		return UILocalListen
 	}
 	return UIOpenListen
 }
 
+// uiUpstream is where the agent reaches `ozone ui` for the published
+// site: its listen address, through loopback when it listens on every
+// address or on loopback.
+func (c *Config) uiUpstream() string {
+	host, port, err := net.SplitHostPort(c.UIListen())
+	if err != nil {
+		return UILocalListen
+	}
+	if ip, err := netip.ParseAddr(host); err != nil || ip.IsUnspecified() || ip.IsLoopback() {
+		if err == nil && ip.Is6() && !ip.Is4In6() {
+			return net.JoinHostPort("::1", port)
+		}
+		return net.JoinHostPort("127.0.0.1", port)
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// UIOpen says whether `ozone ui` also answers directly, past the agent:
+// it listens on an address other than loopback.
+func (c *Config) UIOpen() bool {
+	host, _, err := net.SplitHostPort(c.UIListen())
+	if err != nil {
+		return false
+	}
+	ip, err := netip.ParseAddr(host)
+	return err != nil || !ip.IsLoopback()
+}
+
 // UIURL is the address an operator opens.
 func (c *Config) UIURL() string {
-	if c.UI != nil {
+	if c.UIPublished() {
 		return "https://" + c.UI.Name + "/"
 	}
-	return "http://" + net.JoinHostPort(c.Address, "2080") + "/"
+	host, port, err := net.SplitHostPort(c.UIListen())
+	if err != nil {
+		return "http://" + net.JoinHostPort(c.Address, "2080") + "/"
+	}
+	if ip, err := netip.ParseAddr(host); err != nil || ip.IsUnspecified() {
+		host = c.Address
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/"
 }
 
 // Certificate is a named pair of files on the agent: the certificate
@@ -285,13 +345,13 @@ func Merge(f *File, d *store.Data) *Config {
 // addUISite adds the UI's own site, so it is validated, resolved, served
 // and checked like any other.
 func (c *Config) addUISite() {
-	if c.UI == nil {
+	if !c.UIPublished() {
 		return
 	}
 	c.UI.Name = Name(c.UI.Name)
 	c.Sites = append(c.Sites, &Site{
 		Name:        c.UI.Name,
-		Upstream:    "http://" + UILocalListen,
+		Upstream:    "http://" + c.uiUpstream(),
 		Certificate: c.UI.Certificate,
 		ui:          true,
 		allow:       c.UI.Allow,
@@ -416,8 +476,25 @@ func (c *Config) Validate() error {
 	if ip, err := netip.ParseAddr(c.Address); err != nil || ip.Zone() != "" {
 		bad("address %q is not an IP address", c.Address)
 	}
-	if c.UI != nil && c.UI.Certificate == "" {
-		bad("ui: a certificate is required (the UI takes a password)")
+	if c.UIPublished() && c.UI.Certificate == "" {
+		bad("ui: a certificate is required with a name (the UI takes a password)")
+	}
+	if c.UI != nil && !c.UIPublished() {
+		if c.UI.Certificate != "" {
+			bad("ui: a certificate without a name publishes nothing; add ui.name or remove ui.certificate")
+		}
+		if len(c.UI.Allow) > 0 {
+			bad("ui: allow applies to the published UI; add ui.name or remove ui.allow")
+		}
+	}
+	if c.UI != nil && c.UI.Listen != "" {
+		host, port, err := net.SplitHostPort(c.UI.Listen)
+		ip, ipErr := netip.ParseAddr(host)
+		if n, perr := strconv.Atoi(port); err != nil || ipErr != nil || ip.Zone() != "" || perr != nil || n < 1 || n > 65535 {
+			bad("ui listen %q is not an address and a port (e.g. 127.0.0.1:2080)", c.UI.Listen)
+		} else if c.UIPublished() && (n == 80 || n == 443) && (ip.IsUnspecified() || ip.String() == c.Address) {
+			bad("ui listen %q collides with the agent's own HTTP and HTTPS ports", c.UI.Listen)
+		}
 	}
 	if c.UI != nil {
 		for _, a := range c.UI.Allow {

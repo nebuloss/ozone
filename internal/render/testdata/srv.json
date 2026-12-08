@@ -64,6 +64,7 @@
               "match": [
                 {
                   "host": [
+                    "ozone.patapouf.club",
                     "vault.patapouf.club"
                   ]
                 }
@@ -83,6 +84,65 @@
             "default_logger_name": "ozone"
           },
           "routes": [
+            {
+              "handle": [
+                {
+                  "handler": "subroute",
+                  "routes": [
+                    {
+                      "handle": [
+                        {
+                          "body": "Not from here.\n",
+                          "handler": "static_response",
+                          "status_code": 403
+                        }
+                      ],
+                      "match": [
+                        {
+                          "not": [
+                            {
+                              "remote_ip": {
+                                "ranges": [
+                                  "10.0.0.0/24",
+                                  "10.0.40.0/24"
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      ],
+                      "terminal": true
+                    },
+                    {
+                      "handle": [
+                        {
+                          "handler": "reverse_proxy",
+                          "transport": {
+                            "keep_alive": {
+                              "max_idle_conns_per_host": 1024
+                            },
+                            "protocol": "http"
+                          },
+                          "upstreams": [
+                            {
+                              "dial": "127.0.0.1:2080"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "match": [
+                {
+                  "host": [
+                    "ozone.patapouf.club"
+                  ]
+                }
+              ],
+              "terminal": true
+            },
             {
               "handle": [
                 {
@@ -131,6 +191,7 @@
               },
               "match": {
                 "sni": [
+                  "ozone.patapouf.club",
                   "vault.patapouf.club"
                 ]
               }

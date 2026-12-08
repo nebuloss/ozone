@@ -43,6 +43,7 @@
               "match": [
                 {
                   "host": [
+                    "ozone.admin.patapouf.club",
                     "pve.admin.patapouf.club",
                     "unifi.admin.patapouf.club"
                   ]
@@ -63,6 +64,41 @@
             "default_logger_name": "ozone"
           },
           "routes": [
+            {
+              "handle": [
+                {
+                  "handler": "subroute",
+                  "routes": [
+                    {
+                      "handle": [
+                        {
+                          "handler": "reverse_proxy",
+                          "transport": {
+                            "keep_alive": {
+                              "max_idle_conns_per_host": 1024
+                            },
+                            "protocol": "http"
+                          },
+                          "upstreams": [
+                            {
+                              "dial": "127.0.0.1:2080"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "match": [
+                {
+                  "host": [
+                    "ozone.admin.patapouf.club"
+                  ]
+                }
+              ],
+              "terminal": true
+            },
             {
               "handle": [
                 {
@@ -149,6 +185,7 @@
               },
               "match": {
                 "sni": [
+                  "ozone.admin.patapouf.club",
                   "pve.admin.patapouf.club",
                   "unifi.admin.patapouf.club"
                 ]

@@ -178,7 +178,7 @@ address: 10.0.10.1
 # database: /var/lib/ozone/ozone.db     (the default)
 certificates:
   - {name: home, cert: /certs/home/fullchain.pem, key: /certs/home/privkey.pem}
-ui: {name: proxy.patapouf.club, certificate: home}     # optional
+ui: {name: ozone.patapouf.club, certificate: home}     # optional; ui.listen: see README
 ```
 
 Everything else is in a SQLite database, `/var/lib/ozone/ozone.db`, edited

@@ -67,7 +67,7 @@ name: dev
 address: 10.0.50.1
 certificates:
   - {name: dev, cert: /certs/dev/fullchain.pem, key: /certs/dev/privkey.pem}
-ui: {name: proxy.dev.patapouf.club, certificate: dev}   # optional
+ui: {name: ozone.dev.patapouf.club, certificate: dev}   # optional, see "The web UI"
 # database: /var/lib/ozone/ozone.db                     # the default
 ```
 
@@ -123,14 +123,27 @@ ozone passwd    # user (--user, default admin) and password (12 characters at le
 ```
 
 Until then the login page says to run it. Then give the UI its own site
-in `config.yaml` and restart it:
+in `config.yaml` and restart it (`systemctl restart ozone-ui`):
 
 ```yaml
-ui: {name: proxy.dev.patapouf.club, certificate: dev}
+ui: {name: ozone.dev.patapouf.club, certificate: dev}
 ```
 
 The agent then serves it over HTTPS (its DNS name included), and the UI
 moves to 127.0.0.1:2080, reachable only through the agent.
+
+Where `ozone ui` listens is `ui.listen`, with a default for each stage:
+
+| `ui` section | `ozone ui` listens on | Reached at |
+|---|---|---|
+| none | 0.0.0.0:2080 | `http://<address>:2080/` |
+| `{listen: 127.0.0.1:2080}` | 127.0.0.1:2080 | the console only (an SSH tunnel) |
+| `{name, certificate}` | 127.0.0.1:2080 | `https://<name>/`, through the agent |
+| `{name, certificate, listen: 0.0.0.0:2080}` | 0.0.0.0:2080 | both: for the move, until the name works |
+
+`ui.allow` (published UI only) lists the clients that may reach it;
+others get 403 before the login page. The Configuration page says when
+the UI still answers directly past the agent.
 
 Each change is checked against the whole configuration (the certificate
 must load and cover the name) and applied at once; if the agent refuses

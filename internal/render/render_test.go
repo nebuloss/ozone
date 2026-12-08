@@ -182,8 +182,9 @@ func TestContent(t *testing.T) {
 		t.Error("dmz-adm forwards")
 	}
 	// The admin endpoint stays local.
-	if !has("srv", `"listen": "localhost:2019"`) || has("srv", "remote") {
-		t.Error("admin endpoint not local only")
+	_, sm := renderJSON(t, load(t, "srv"))
+	if adm := sm["admin"].(map[string]any); adm["listen"] != "localhost:2019" || adm["remote"] != nil {
+		t.Errorf("admin endpoint not local only: %v", adm)
 	}
 }
 
@@ -224,7 +225,15 @@ func TestCertificatePerSite(t *testing.T) {
 
 func TestNothingHTTPS(t *testing.T) {
 	c := load(t, "srv")
-	c.Sites[0].Certificate = ""
+	c.UI = nil
+	var sites []*agentcfg.Site
+	for _, s := range c.Sites {
+		if !s.UISite() {
+			s.Certificate = ""
+			sites = append(sites, s)
+		}
+	}
+	c.Sites = sites
 	c.Certificates = nil
 	_, m := renderJSON(t, c)
 	apps := m["apps"].(map[string]any)
