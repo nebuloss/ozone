@@ -187,6 +187,12 @@ func TestParse(t *testing.T) {
 		t.Errorf("time %v", e.Time)
 	}
 	e.Time = want.Time
+	// The detail: every header, sorted, the request body's size.
+	if d := e.Detail; d == nil || len(d.RequestHeaders) != 3 || d.RequestHeaders[0] != (Header{"Accept", "text/html"}) ||
+		len(d.ResponseHeaders) != 1 || d.ResponseHeaders[0] != (Header{"Content-Type", "text/html"}) {
+		t.Errorf("detail: %+v", e.Detail)
+	}
+	e.Detail = nil
 	if e != want {
 		t.Errorf("parsed\n%+v\nwant\n%+v", e, want)
 	}

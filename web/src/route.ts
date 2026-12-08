@@ -10,12 +10,15 @@
  *   /sites/new                          a new site
  *   /sites/<name>                       one site: its health, and its fields, edited in place
  *   /sites/<name>/logs                  its requests
+ *   /sites/<name>/logs/r/<id>           one of them, open over the list
  *   /certificates … the same shape, for certificates
  *   /dns                                servers, record groups, the sites' names
  *   /dns/servers/<name>, /dns/servers/new  one DNS server
  *   /dns/sites                          the built-in internal DNS: one name per site
  *   /dns/groups/<name>                  one group of static records
  *   /logs                               requests and queries, live
+ *   /logs/r/<id>                        one of them, open over the list: the
+ *                                       link a "Copy link" hands out
  *   /settings                           the agent's own settings: General
  *                                       (who it is, the PROXY protocol sources)
  *   /settings/<page>                    DNS (on or off, where, for whom), the
@@ -110,6 +113,12 @@ export function pathOf(...parts: string[]): string {
   return '/' + parts.map(encodeURIComponent).join('/')
 }
 
+/** The Requests page: the agent's, or with host, a site's. */
+export const logsHref = (host?: string) => (host ? pathOf('sites', host, 'logs') : pathOf('logs'))
+
+/** One entry of the log, open over that page. */
+export const logEntryHref = (id: string, host?: string) => `${logsHref(host)}/r/${encodeURIComponent(id)}`
+
 /** Where a site's or a certificate's own page lives. */
 export const siteHref = (name: string) => pathOf('sites', name)
 export const certHref = (name: string) => pathOf('certificates', name)
@@ -125,13 +134,13 @@ const known = (list: readonly Section[], id: string | undefined) =>
  * content went.
  */
 export function canonical(pathname: string): string {
-  const [top, a, b] = segments(pathname)
+  const [top, a, b, c, d] = segments(pathname)
   if (top === undefined) return '/'
   switch (top) {
     case 'overview':
       return '/'
     case 'logs':
-      return pathOf(top)
+      return a === 'r' && b !== undefined ? pathOf(top, a, b) : pathOf(top)
     case 'settings':
       return known(SETTINGS_PAGES, a) ? pathOf(top, a!) : pathOf(top)
     // Where these pages were before Settings held them.
@@ -149,6 +158,7 @@ export function canonical(pathname: string): string {
       if (a === undefined) return pathOf(top)
       if (a === 'new' && top === 'sites') return pathOf(top, 'new')
       if (!known(pagesOf(top), b)) return pathOf(top, a)
+      if (b === 'logs' && c === 'r' && d !== undefined) return pathOf(top, a, b, c, d)
       return pathOf(top, a, b!)
     }
   }

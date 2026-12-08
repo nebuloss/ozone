@@ -64,6 +64,9 @@ type Config struct {
 	// Logs reads the agent's request log: the entries q asks for,
 	// waiting up to q.Wait for one. Nil: the UI shows no log.
 	Logs func(ctx context.Context, c *agentcfg.Config, q agentcmd.LogQuery) (*agentcmd.LogPage, error)
+	// LogEntry reads one entry of it, with its detail, by id
+	// (agentcmd.ErrLogGone once the agent forgot it).
+	LogEntry func(ctx context.Context, c *agentcfg.Config, id string) (*agentcmd.LogEntry, error)
 	// Runtime reads the agent process's figures. Nil: the diagnostics
 	// leave the agent out.
 	Runtime func(ctx context.Context, c *agentcfg.Config) (*agentcmd.Runtime, error)
@@ -177,6 +180,7 @@ func New(cfg Config) (*Server, error) {
 	m.HandleFunc("GET /api/diagnostics", s.authed(s.diagnostics))
 	m.HandleFunc("POST /api/notices/read", s.authed(s.markNotices))
 	m.HandleFunc("GET /api/logs", s.authed(s.logs))
+	m.HandleFunc("GET /api/logs/{id}", s.authed(s.logEntry))
 	m.HandleFunc("GET /api/events", s.authed(s.events))
 
 	m.HandleFunc("/", s.frontend)

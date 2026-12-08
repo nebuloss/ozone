@@ -72,6 +72,7 @@ func (r *resolver) ServeDNS(ctx context.Context, w dns.ResponseWriter, req *dns.
 		live.Host = strings.TrimSuffix(strings.ToLower(req.Question[0].Header().Name), ".")
 		live.QType = dnsutil.TypeToString(dns.RRToType(req.Question[0]))
 	}
+	live.Detail = answerDetail(resp)
 	accesslog.Add(live)
 	if r.logQueries {
 		var name, qtype string
@@ -86,6 +87,30 @@ func (r *resolver) ServeDNS(ctx context.Context, w dns.ResponseWriter, req *dns.
 			zap.String("server", server),
 			zap.String("rcode", dnsutil.RcodeToString(resp.Rcode)))
 	}
+}
+
+// answerDetail is the answer as the client got it (after packing, so
+// truncated when it was), for the live log's detail; nil when there is
+// nothing to say.
+func answerDetail(resp *dns.Msg) *accesslog.Detail {
+	if len(resp.Answer) == 0 && !resp.Truncated {
+		return nil
+	}
+	// Only what can be kept is turned into text.
+	n := min(len(resp.Answer), accesslog.MaxRecords)
+	records := make([]accesslog.Record, 0, n)
+	for _, rr := range resp.Answer[:n] {
+		h := rr.Header()
+		r := accesslog.Record{Name: h.Name, Type: dnsutil.TypeToString(dns.RRToType(rr)), TTL: h.TTL}
+		if d := rr.Data(); d != nil {
+			r.Value = d.String()
+		}
+		records = append(records, r)
+	}
+	d := &accesslog.Detail{Truncated: resp.Truncated}
+	d.Answer, d.AnswerOmitted = accesslog.KeepAnswer(records)
+	d.AnswerOmitted += len(resp.Answer) - n
+	return d
 }
 
 // pack encodes m, truncating it (TC set, records dropped) when it doesn't

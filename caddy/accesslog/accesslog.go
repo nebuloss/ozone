@@ -11,6 +11,7 @@ package accesslog
 
 import (
 	"context"
+	"crypto/cipher"
 	"crypto/rand"
 	"encoding/hex"
 	"slices"
@@ -24,7 +25,10 @@ const Capacity = 5000
 
 // Entry is one HTTP request or DNS query.
 type Entry struct {
-	Seq        uint64    `json:"seq"`
+	Seq uint64 `json:"seq"`
+	// ID names the entry for its own page (Get): unguessable, unique, the
+	// same for as long as the ring holds it. Seq orders and pages.
+	ID         string    `json:"id"`
 	Time       time.Time `json:"time"`
 	Kind       string    `json:"kind"`   // "http" or "dns"
 	Client     string    `json:"client"` // client IP (no port)
@@ -43,6 +47,8 @@ type Entry struct {
 	Rcode      string    `json:"rcode,omitempty"`  // DNS
 	Server     string    `json:"server,omitempty"` // DNS: the DNS server that answered, when forwarded
 	Error      string    `json:"error,omitempty"`
+	// Detail is only in what Get returns; nil in lists.
+	Detail *Detail `json:"detail,omitempty"`
 }
 
 // Page is what Since returns.
@@ -64,8 +70,9 @@ func newBoot() string {
 
 var ring = newBuffer(Capacity)
 
-// Add records e. It assigns e.Seq, stamps e.Time when zero and wakes the
-// readers waiting in Since. It never blocks on readers.
+// Add records e. It assigns e.Seq and e.ID, stamps e.Time when zero
+// and wakes the readers waiting in Since. It never blocks on readers.
+// e.Detail must not change once added: readers share it.
 func Add(e Entry) { ring.add(e) }
 
 // Since returns the entries after Seq after, oldest first, at most limit
@@ -95,13 +102,14 @@ type Query struct {
 func Read(ctx context.Context, q Query) Page { return ring.query(ctx, q) }
 
 type buffer struct {
+	ids     cipher.Block // makes IDs (detail.go)
 	mu      sync.Mutex
 	entries []Entry
 	last    uint64        // the newest Seq, 0 if none yet
 	notify  chan struct{} // closed by the next add; nil when nobody waits
 }
 
-func newBuffer(n int) *buffer { return &buffer{entries: make([]Entry, n)} }
+func newBuffer(n int) *buffer { return &buffer{ids: newIDCipher(), entries: make([]Entry, n)} }
 
 func (b *buffer) add(e Entry) {
 	if e.Time.IsZero() {
@@ -110,6 +118,7 @@ func (b *buffer) add(e Entry) {
 	b.mu.Lock()
 	b.last++
 	e.Seq = b.last
+	e.ID = idOf(b.ids, e.Seq)
 	b.entries[(e.Seq-1)%uint64(len(b.entries))] = e
 	ch := b.notify
 	b.notify = nil
@@ -144,14 +153,14 @@ func (b *buffer) read(q Query) (Page, <-chan struct{}) {
 		if q.Newest {
 			for s := b.last; s >= start && !full(); s-- {
 				if e := &b.entries[(s-1)%n]; keep(e) {
-					p.Entries = append(p.Entries, *e)
+					p.Entries = append(p.Entries, e.light())
 				}
 			}
 			slices.Reverse(p.Entries)
 		} else {
 			for s := start; s <= b.last && !full(); s++ {
 				if e := &b.entries[(s-1)%n]; keep(e) {
-					p.Entries = append(p.Entries, *e)
+					p.Entries = append(p.Entries, e.light())
 				}
 			}
 		}
@@ -163,6 +172,38 @@ func (b *buffer) read(q Query) (Page, <-chan struct{}) {
 		b.notify = make(chan struct{})
 	}
 	return p, b.notify
+}
+
+// light is e as lists have it: without its detail.
+func (e *Entry) light() Entry {
+	c := *e
+	c.Detail = nil
+	return c
+}
+
+// Get returns the entry named id, detail included; false when the ring
+// no longer holds it (5000 newer ones came, or the agent restarted) or
+// never did.
+func Get(id string) (Entry, bool) { return ring.get(id) }
+
+func (b *buffer) get(id string) (Entry, bool) {
+	seq, ok := seqOf(b.ids, id)
+	if !ok {
+		return Entry{}, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := uint64(len(b.entries))
+	if seq == 0 || seq > b.last || (b.last > n && seq <= b.last-n) {
+		return Entry{}, false
+	}
+	e := b.entries[(seq-1)%n]
+	// base64 decoding is lenient with an id's last bits: only the id
+	// itself, not another spelling of it, names the entry.
+	if e.ID != id {
+		return Entry{}, false
+	}
+	return e, true
 }
 
 func (b *buffer) since(ctx context.Context, after uint64, limit int, wait time.Duration) Page {

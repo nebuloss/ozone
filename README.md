@@ -9,7 +9,8 @@ resolver holds a hand-written list of internal names.
     other names to DNS servers by name.
   - `certwatch` reloads when renewed certificate files appear.
   - `accesslog` keeps the last 5000 HTTP requests and DNS queries in
-    memory, read live through the admin API (`/ozone/logs`).
+    memory, read live through the admin API (`/ozone/logs`, and
+    `/ozone/logs/{id}` for one with its headers or DNS answer).
 - **Web UI** (`ozone ui`): like Nginx Proxy Manager, add a site and switch
   HTTPS on by picking a certificate; set the zones and the DNS (servers,
   records). Certificates are files written by Certimate; ozone only points
@@ -216,6 +217,33 @@ Each change is checked against the whole configuration (the certificate
 must load and cover the name) and applied at once; if the agent refuses
 it, nothing is saved. To change the password, or when it is lost, run
 `ozone passwd` again on the agent: every session of the UI ends.
+
+#### Requests page
+
+**Requests** shows the agent's HTTP requests and DNS queries as they
+happen: the newest 500 of the last 5000 it keeps in memory (a site's own
+under its page). Click a row for its detail:
+
+- an HTTP request: the request (method, URI, site, client, protocol, TLS,
+  user agent, body size, headers) and the response (status, size,
+  duration, the upstream that answered, its status and how long it took
+  to send its headers, the headers);
+- a DNS query: the question, and the answer as the client got it (result,
+  code, the DNS server that answered, the records with their TTLs).
+
+Sensitive headers are kept by name only, their value shown as `•••`:
+`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, and any
+header whose name has `token`, `secret`, `api-key` (`apikey`, `api_key`)
+or `password` in it. The headers are capped at 2 KiB and 32 lines each
+way (a value at 1 KiB), an answer at 20 records; the detail says what was
+left out. No body is ever kept. The query string is part of the URI and
+is kept as it is.
+
+An open request has its own address, `/logs/r/<id>` (or
+`/sites/<name>/logs/r/<id>`): **Copy link** copies it, and the link opens
+the request over the Requests page, after signing in. The id is random
+and stays valid as long as the agent holds the request: 5000 newer ones,
+or a restart of the agent, and the link says it is gone.
 
 ### Upgrading an agent from config.yaml alone
 

@@ -19,7 +19,7 @@ import { Sites } from './pages/sites/list'
  * Which page each path shows, in one table. A path is matched against it
  * after canonical() (route.ts) has completed it, so every path the app can
  * be on has its line; the first line that matches wins. A pattern's :name
- * segment matches any one segment, handed to render.
+ * and :id segments match any one segment each, handed to render.
  *
  * fit: the page fits the window. It doesn't scroll itself; its list fills
  * what is left and scrolls within (kit's Scroll).
@@ -27,7 +27,7 @@ import { Sites } from './pages/sites/list'
 
 type Route = {
   match: string
-  render: (p: { name: string; session: Session }) => ReactNode
+  render: (p: { name: string; id: string; session: Session }) => ReactNode
   fit?: boolean
 }
 
@@ -36,6 +36,7 @@ const ROUTES: Route[] = [
   { match: 'sites', render: () => <Sites />, fit: true },
   { match: 'sites/new', render: () => <SitePage /> },
   { match: 'sites/:name/logs', render: ({ name }) => <Logs key={name} host={name} />, fit: true },
+  { match: 'sites/:name/logs/r/:id', render: ({ name, id }) => <Logs key={name} host={name} entry={id} />, fit: true },
   { match: 'sites/:name', render: ({ name }) => <SitePage key={name} name={name} /> },
   { match: 'certificates', render: () => <Certificates />, fit: true },
   { match: 'certificates/:name', render: ({ name }) => <CertOverview key={name} name={name} /> },
@@ -44,19 +45,27 @@ const ROUTES: Route[] = [
   { match: 'dns/servers/:name', render: ({ name }) => <ServerPage key={name} name={name} /> },
   { match: 'dns/groups/:name', render: ({ name }) => <GroupPage key={name} name={name} />, fit: true },
   { match: 'logs', render: () => <Logs />, fit: true },
+  { match: 'logs/r/:id', render: ({ id }) => <Logs entry={id} />, fit: true },
   { match: 'settings', render: ({ session }) => <GeneralPage session={session} /> },
   { match: 'settings/dns', render: () => <DNSSettingsPage /> },
   { match: 'settings/configuration', render: () => <ConfigurationPage />, fit: true },
   { match: 'settings/diagnostics', render: () => <DiagnosticsPage /> },
 ]
 
-/** The route a canonical path's segments match, and the :name it matched; the overview's when none does. */
-export function routeOf(parts: string[]): { route: Route; name: string } {
+/** The route a canonical path's segments match, and the :name and :id it matched; the overview's when none does. */
+export function routeOf(parts: string[]): { route: Route; name: string; id: string } {
   for (const route of ROUTES) {
     const want = route.match === '' ? [] : route.match.split('/')
-    if (want.length !== parts.length || !want.every((w, i) => w === ':name' || w === parts[i])) continue
-    const at = want.indexOf(':name')
-    return { route, name: at < 0 ? '' : parts[at]! }
+    if (want.length !== parts.length || !want.every((w, i) => w === ':name' || w === ':id' || w === parts[i])) continue
+    const at = (p: string) => (want.indexOf(p) < 0 ? '' : parts[want.indexOf(p)]!)
+    return { route, name: at(':name'), id: at(':id') }
   }
-  return { route: ROUTES[0]!, name: '' }
+  return { route: ROUTES[0]!, name: '', id: '' }
 }
+
+/**
+ * What keeps a page mounted: its path, less an entry open over it (/r/<id>),
+ * so opening and closing one keeps the list as it was (its filters, paused
+ * or not) rather than reading it afresh.
+ */
+export const pageKey = (path: string) => path.replace(/(\/logs)\/r\/[^/]+$/, '$1')

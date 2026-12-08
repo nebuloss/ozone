@@ -12,9 +12,9 @@
 # as after install, and get their config with `ozone apply`. Then: DNS
 # through the DNS servers and its freshness, HTTPS, redirects, status, a
 # change, the web UI of each (an account only from the console, sites,
-# DNS servers with except and reject, groups of records, settings), DNS
-# during reloads, certificate renewal, restart, a certificate that no
-# longer loads, password recovery.
+# a request's detail, DNS servers with except and reject, groups of
+# records, settings), DNS during reloads, certificate renewal, restart, a
+# certificate that no longer loads, password recovery.
 set -euo pipefail
 
 if [ "${1:-}" != "--inside" ]; then
@@ -332,6 +332,43 @@ check "  the configuration view says where each value is from" expect_out '"grou
 check "remove the plain site" expect_out "204" api DELETE /api/sites/plain.stage.test
 check "  gone from DNS" expect_dns 127.0.0.2 plain.stage.test "NXDOMAIN "
 
+step "web UI on srv: a request's detail"
+# A request with credentials through a site, and a DNS query: their
+# detail, by id, has the headers (the credentials masked) and the answer.
+log_id() { # log_id PYTHON-CONDITION: the id of the newest entry of srv's log (e) it holds for
+	api GET "/api/logs?tail=500" | head -1 | python3 -c 'import json, sys
+for e in reversed(json.load(sys.stdin)["entries"]):
+    if eval(sys.argv[1]):
+        print(e["id"])
+        sys.exit(0)
+sys.exit(1)' "$1"
+}
+detail_has() { # detail_has ID PYTHON-CONDITION: GET /api/logs/ID's entry (e) and its detail (d) pass it
+	api GET "/api/logs/$1" | head -1 | python3 -c 'import json, sys
+e = json.load(sys.stdin); d = e["detail"]
+h = {x["name"]: x["value"] for x in d.get("request_headers", [])}
+r = {x["name"]: x["value"] for x in d.get("response_headers", [])}
+if not eval(sys.argv[1]):
+    print(json.dumps(e))
+    sys.exit(1)' "$2"
+}
+check "a request with an Authorization header and a cookie" expect_http "https://app.stage.test/detail-check?x=1" "404" \
+	--resolve app.stage.test:443:127.0.0.2 --cacert "$T/certs/srv/fullchain.pem" \
+	-H "Authorization: Bearer staging-secret-1" -H "Cookie: session=staging-secret-2" -H "X-Api-Key: staging-secret-3" -H "X-Staging: visible"
+check "  is in the log, with an id" retry 10 log_id 'e.get("uri") == "/detail-check?x=1"'
+http_id=$(log_id 'e.get("uri") == "/detail-check?x=1"' || true)
+check "  the list carries no headers" bash -c "! curl -s -b '$T/jar-srv' '$UI/api/logs?tail=500' | grep -q request_headers"
+check "  its detail has the request's headers" detail_has "$http_id" 'h.get("X-Staging") == "visible" and h.get("User-Agent", "").startswith("curl/")'
+check "    the credentials masked" detail_has "$http_id" 'h.get("Authorization") == "•••" and h.get("Cookie") == "•••" and h.get("X-Api-Key") == "•••"'
+check "    none of them anywhere" bash -c "! curl -s -b '$T/jar-srv' '$UI/api/logs/$http_id' | grep -q staging-secret"
+check "  the response's headers and the upstream" detail_has "$http_id" 'r.get("Server") and d.get("upstream") == "127.0.0.1:9000" and d.get("upstream_status") == 404'
+check "a DNS query" expect_dns 127.0.0.2 app.stage.test "NOERROR 127.0.0.2"
+check "  is in the log" retry 10 log_id 'e["kind"] == "dns" and e["host"] == "app.stage.test" and e.get("qtype") == "A"'
+dns_id=$(log_id 'e["kind"] == "dns" and e["host"] == "app.stage.test" and e.get("qtype") == "A"' || true)
+check "  its detail has the answer" detail_has "$dns_id" 'e["rcode"] == "NOERROR" and d["answer"][0]["type"] == "A" and d["answer"][0]["value"] == "127.0.0.2" and d["answer"][0]["ttl"] > 0'
+check "an unknown id is a 404 that says why" expect_out "no longer in the agent's memory" api GET /api/logs/AAAAAAAAAAAAAAAAAAAAAA
+check "its link is served the app" expect_http "$UI/logs/r/$http_id" '<div id="root"></div>'
+
 step "web UI on adm: DNS servers"
 on adm
 check "adm's account from its console" bash -c "echo 'staging password 2' | '$OZONE' passwd --user admin --config '$T/adm.yaml'"
@@ -436,6 +473,7 @@ start_agent srv
 srv_pid=$last_pid
 check "srv back on its saved config" retry 20 expect_dns 127.0.0.2 app.stage.test "NOERROR 127.0.0.2"
 check "apply after restart is a no-op" expect_out "already running" oz apply srv
+check "a request's link is gone after the restart" expect_out "no longer in the agent's memory" api GET "/api/logs/$http_id"
 
 step "a certificate that no longer loads"
 # A second certificate on srv, for down.stage.test alone.

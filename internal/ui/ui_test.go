@@ -220,6 +220,16 @@ func (f *fixture) start() {
 			}
 			return p, nil
 		},
+		LogEntry: func(_ context.Context, _ *agentcfg.Config, id string) (*agentcmd.LogEntry, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for _, e := range f.log {
+				if e.ID == id {
+					return &e, nil
+				}
+			}
+			return nil, fmt.Errorf("%w: no such log entry", agentcmd.ErrLogGone)
+		},
 		Web: fstest.MapFS{
 			"index.html":    {Data: []byte("<!doctype html><title>ozone</title>")},
 			"assets/app.js": {Data: []byte("console.log(1)")},

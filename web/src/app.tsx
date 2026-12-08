@@ -7,7 +7,7 @@ import { Breadcrumbs, NavRail } from './nav'
 import { NoticeBell } from './notices'
 import { Login } from './pages/login'
 import { navLevel, reloadOnNextNavigation, trailOf } from './route'
-import { routeOf } from './routes'
+import { pageKey, routeOf } from './routes'
 import { noteServedBuild, nothingToLose, useStale } from './update'
 import { useLocation } from './router'
 import ThemeToggle from './theme-toggle'
@@ -96,7 +96,7 @@ function UpdateBanner() {
 
 function Shell({ session, onSignedOut }: { session: Session; onSignedOut: () => void }) {
   const { path, parts } = useLocation()
-  const { route, name } = routeOf(parts)
+  const { route, name, id } = routeOf(parts)
   // Pages that fit the window: the page doesn't scroll, their list fills
   // what is left and scrolls within.
   const fit = route.fit === true
@@ -150,8 +150,8 @@ function Shell({ session, onSignedOut }: { session: Session; onSignedOut: () => 
         <div className="pt-4 md:hidden">
           <NavRail level={navLevel(path)} row />
         </div>
-        <main key={path} className={`min-w-0 flex-1 pt-6 md:pt-0 ${fit ? '-mx-2 flex min-h-0 flex-col overflow-y-auto px-2 pb-6' : 'pb-16'}`}>
-          {route.render({ name, session })}
+        <main key={pageKey(path)} className={`min-w-0 flex-1 pt-6 md:pt-0 ${fit ? '-mx-2 flex min-h-0 flex-col overflow-y-auto px-2 pb-6' : 'pb-16'}`}>
+          {route.render({ name, id, session })}
         </main>
       </div>
     </div>

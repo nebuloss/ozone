@@ -25,7 +25,8 @@ func call(t *testing.T, method, target string) (*httptest.ResponseRecorder, erro
 	t.Helper()
 	for _, r := range (API{}).Routes() {
 		req := httptest.NewRequest(method, target, nil)
-		if req.URL.Path == r.Pattern {
+		// A pattern ending in / is a subtree, as in Caddy's admin mux.
+		if req.URL.Path == r.Pattern || (strings.HasSuffix(r.Pattern, "/") && strings.HasPrefix(req.URL.Path, r.Pattern)) {
 			w := httptest.NewRecorder()
 			return w, r.Handler.ServeHTTP(w, req)
 		}
@@ -105,6 +106,37 @@ func TestCertificateNothingServed(t *testing.T) {
 	var c CertificateResult
 	if err := json.Unmarshal(w.Body.Bytes(), &c); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLogEntry(t *testing.T) {
+	before := accesslog.Since(context.Background(), 0, 0, 0).Last
+	accesslog.Add(accesslog.Entry{Kind: "http", Client: "10.0.10.5", Host: "entry.agentapi.test", Detail: &accesslog.Detail{
+		RequestHeaders: []accesslog.Header{{Name: "Authorization", Value: accesslog.Masked}},
+	}})
+	w, err := call(t, http.MethodGet, "/ozone/logs?after="+strconv.FormatUint(before, 10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p accesslog.Page
+	if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil || len(p.Entries) != 1 {
+		t.Fatalf("list: %s %v", w.Body, err)
+	}
+	if strings.Contains(w.Body.String(), "detail") || p.Entries[0].ID == "" {
+		t.Errorf("the list carries the detail, or no id: %s", w.Body)
+	}
+	w, err = call(t, http.MethodGet, "/ozone/logs/"+p.Entries[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e accesslog.Entry
+	if err := json.Unmarshal(w.Body.Bytes(), &e); err != nil || e.Host != "entry.agentapi.test" || e.Detail == nil || e.Detail.RequestHeaders[0].Name != "Authorization" {
+		t.Errorf("entry: %s %v", w.Body, err)
+	}
+	for _, id := range []string{"AAAAAAAAAAAAAAAAAAAAAA", "nope", ""} {
+		if _, err := call(t, http.MethodGet, "/ozone/logs/"+id); status(err) != http.StatusNotFound || !strings.Contains(err.Error(), "keeps the last 5000") {
+			t.Errorf("unknown %q: %v", id, err)
+		}
 	}
 }
 

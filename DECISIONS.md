@@ -3,6 +3,57 @@
 Every deviation from PLAN.md, and every choice the plan leaves open, with
 the reason. Newest first.
 
+## 2026-12-08: a request's detail and its link
+
+- **The live log keeps the headers and the DNS answer, never a body.**
+  An HTTP entry keeps the request's and the response's headers (from
+  Caddy's own access log fields: the request it logs and its
+  `resp_headers`, read as objects, not encoded), the request body's size
+  (`bytes_read`), and the upstream reverse_proxy used, its status and its
+  latency to headers, read from the request's replacer when the entry is
+  written. A DNS entry keeps the answer section as sent (after packing, so
+  a truncated UDP answer shows as truncated), its records' name, type, TTL
+  and value. The DNS server that answered was already logged; which of
+  its upstreams answered isn't known where the entry is made, and isn't
+  kept. Bodies are not kept: they would cost more memory than everything
+  else together, and carry what the masking below keeps out.
+- **Credentials are masked before they are stored**, not when shown:
+  `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, and any
+  header whose name contains `token`, `secret`, `api-key`, `apikey`,
+  `api_key` or `password` (case aside) keep their name, with `•••` for
+  value. Nothing in the agent's memory, the admin API or the UI then holds
+  them. The query string is kept as it is, as before (it is the URI).
+- **Capped, so the 5000-entry ring stays bounded.** Headers: 2 KiB of
+  text and 32 lines each way, a value cut at 1 KiB (ending with `…`), a
+  line that doesn't fit skipped and counted; copied into one string per
+  side, so an entry holds nothing of the request's own memory. Answers: 20
+  records, 2 KiB of text, a value cut at 256 bytes. Worst case about 6 KiB
+  per HTTP entry and 3.5 KiB per DNS entry, ~31 MiB for a full ring of
+  capped entries; a typical request (a dozen headers each way) is ~2 KiB,
+  ~10 MiB for 5000, a typical query a few hundred bytes. The agent's
+  `GOMEMLIMIT` (256 MiB) leaves room for it.
+- **Lists stay light.** `/ozone/logs` and `/api/logs` return the same
+  fields as before, plus `id`; the detail is only in
+  `GET /ozone/logs/{id}` and `GET /api/logs/{id}` (signed in, like every
+  call), 404 once the agent no longer holds the entry, with a message
+  saying why.
+- **An entry's id is its Seq encrypted with AES-128** under a key drawn
+  at the agent's start, base64url (22 characters). It looks random and
+  can't be guessed without the key, is unique by construction (AES is a
+  permutation; Seq never repeats in a process), and decrypts back to the
+  Seq, so a lookup by id is an index into the ring: no map from ids to
+  entries to keep in step with it. A new key at each start makes the ids
+  of a previous run unknown, as their entries are. `seq` still orders and
+  pages.
+- **A request's address is `/logs/r/<id>`** (`/sites/<name>/logs/r/<id>`
+  from a site's page), the dialog over the Requests page rather than a
+  page of its own: the list stays mounted (the app keys a page by its
+  path less `/r/<id>`), so closing it returns to the list as it was.
+  Opened from the list, closing is Back; opened from a link, it goes to
+  the Requests page. A link opened signed out shows the login page at
+  that address, and the request once signed in: the app already kept the
+  address through the login.
+
 ## 2026-12-08: status asks, memory limits
 
 - **A DNS server's upstreams are asked a real query**, each on its own

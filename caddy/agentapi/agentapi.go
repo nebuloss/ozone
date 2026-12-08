@@ -19,7 +19,10 @@
 //	GET /ozone/logs?after=SEQ&limit=N&wait=DURATION&host=H
 //	                                     recent HTTP requests and DNS queries
 //	                                     (caddy/accesslog), long-polled; with
-//	                                     tail=N instead of limit, the newest N
+//	                                     tail=N instead of limit, the newest N;
+//	                                     each entry without its detail
+//	GET /ozone/logs/{id}                 one entry, with its detail (headers,
+//	                                     upstream, DNS answer); 404 once gone
 package agentapi
 
 import (
@@ -69,6 +72,7 @@ func (API) Routes() []caddy.AdminRoute {
 		{Pattern: "/ozone/dial", Handler: get(dial)},
 		{Pattern: "/ozone/certificate", Handler: get(certificate)},
 		{Pattern: "/ozone/logs", Handler: get(logs)},
+		{Pattern: "/ozone/logs/", Handler: get(logEntry)},
 		{Pattern: "/ozone/certwatch", Handler: get(certWatch)},
 	}
 }
@@ -330,6 +334,19 @@ func logs(r *http.Request) (any, error) {
 		read.Wait = min(d, logsMaxWait)
 	}
 	return accesslog.Read(r.Context(), read), nil
+}
+
+// logEntry returns the entry /ozone/logs/{id} names, detail included, or
+// 404 when the ring no longer holds it.
+func logEntry(r *http.Request) (any, error) {
+	id := strings.TrimPrefix(r.URL.Path, "/ozone/logs/")
+	if e, ok := accesslog.Get(id); ok {
+		return e, nil
+	}
+	return nil, caddy.APIError{
+		HTTPStatus: http.StatusNotFound,
+		Err:        fmt.Errorf("no such log entry: the agent keeps the last %d, and forgets them when it restarts", accesslog.Capacity),
+	}
 }
 
 // Interface guards.

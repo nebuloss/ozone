@@ -497,3 +497,70 @@ func TestServeDNSLive(t *testing.T) {
 		t.Errorf("live entry: %+v", e)
 	}
 }
+
+// liveEntry is the entry ServeDNS logged for client, with its detail.
+func liveEntry(t *testing.T, before uint64, client string) accesslog.Entry {
+	t.Helper()
+	for _, e := range accesslog.Since(context.Background(), before, 0, 0).Entries {
+		if e.Client == client {
+			full, ok := accesslog.Get(e.ID)
+			if !ok {
+				t.Fatalf("entry %s not found by id", e.ID)
+			}
+			return full
+		}
+	}
+	t.Fatalf("no live entry from %s", client)
+	return accesslog.Entry{}
+}
+
+// The live log keeps the answer the client got: its records, capped,
+// and whether it was truncated.
+func TestServeDNSLiveAnswer(t *testing.T) {
+	big := func(req *dns.Msg) (*dns.Msg, error) {
+		m := upstreamReply(req, dns.RcodeSuccess)
+		for i := range 30 {
+			rr, _ := dns.New(req.Question[0].Header().Name + " 300 IN A 192.0.2." + strconv.Itoa(i+1))
+			m.Answer = append(m.Answer, rr)
+		}
+		return m, nil
+	}
+	r := newTestResolver(t, &fakeExchanger{answers: map[string]func(*dns.Msg) (*dns.Msg, error){"9.9.9.9:53": big}})
+	tcp := func(ip string) *recorder {
+		return &recorder{local: &net.TCPAddr{IP: net.ParseIP("10.0.10.1"), Port: 53}, remote: &net.TCPAddr{IP: net.ParseIP(ip), Port: 5353}}
+	}
+
+	before := accesslog.Since(context.Background(), 0, 0, 0).Last
+	r.ServeDNS(context.Background(), tcp("10.0.10.21"), query("alias.example.", dns.TypeA))
+	e := liveEntry(t, before, "10.0.10.21")
+	d := e.Detail
+	if e.Rcode != "NOERROR" || d == nil || len(d.Answer) != 2 || d.AnswerOmitted != 0 || d.Truncated {
+		t.Fatalf("owned answer: %+v %+v", e, d)
+	}
+	if got := d.Answer[0]; got != (accesslog.Record{Name: "alias.example.", Type: "CNAME", TTL: 60, Value: "vault.example."}) {
+		t.Errorf("first record: %+v", got)
+	}
+	if got := d.Answer[1]; got.Type != "A" || got.Value != "10.0.10.1" || got.Name != "vault.example." {
+		t.Errorf("second record: %+v", got)
+	}
+
+	before = accesslog.Since(context.Background(), 0, 0, 0).Last
+	r.ServeDNS(context.Background(), tcp("10.0.10.22"), query("many.example.org.", dns.TypeA))
+	d = liveEntry(t, before, "10.0.10.22").Detail
+	if d == nil || len(d.Answer) != accesslog.MaxRecords || d.AnswerOmitted != 30-accesslog.MaxRecords || d.Answer[0].Value != "192.0.2.1" {
+		t.Errorf("capped answer: %+v", d)
+	}
+
+	before = accesslog.Since(context.Background(), 0, 0, 0).Last
+	udp := &recorder{local: &net.UDPAddr{IP: net.ParseIP("10.0.10.1"), Port: 53}, remote: &net.UDPAddr{IP: net.ParseIP("10.0.10.23"), Port: 5353}}
+	r.ServeDNS(context.Background(), udp, query("many.example.org.", dns.TypeA))
+	if d = liveEntry(t, before, "10.0.10.23").Detail; d == nil || !d.Truncated || len(d.Answer) != 0 {
+		t.Errorf("truncated answer: %+v", d)
+	}
+
+	before = accesslog.Since(context.Background(), 0, 0, 0).Last
+	r.ServeDNS(context.Background(), tcp("10.0.10.24"), query("nope.example.", dns.TypeA))
+	if e := liveEntry(t, before, "10.0.10.24"); e.Rcode != "NXDOMAIN" || e.Detail != nil {
+		t.Errorf("no answer: %+v %+v", e, e.Detail)
+	}
+}

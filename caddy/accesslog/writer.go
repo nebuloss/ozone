@@ -93,12 +93,14 @@ type accessLine struct {
 		Headers  map[string][]string `json:"headers"`
 		TLS      json.RawMessage     `json:"tls"`
 	} `json:"request"`
-	Status     int     `json:"status"`
-	Size       int64   `json:"size"`
-	Duration   float64 `json:"duration"`
-	Error      string  `json:"error"`
-	ErrID      string  `json:"err_id"`
-	WriteError string  `json:"write_error"`
+	Status      int                 `json:"status"`
+	Size        int64               `json:"size"`
+	BytesRead   int64               `json:"bytes_read"`
+	RespHeaders map[string][]string `json:"resp_headers"`
+	Duration    float64             `json:"duration"`
+	Error       string              `json:"error"`
+	ErrID       string              `json:"err_id"`
+	WriteError  string              `json:"write_error"`
 }
 
 // parse reads one access log line; ok is false for anything else.
@@ -129,6 +131,10 @@ func parse(line []byte) (Entry, bool) {
 	if e.Client == "" {
 		e.Client = r.RemoteIP
 	}
+	d := Detail{BytesRead: l.BytesRead}
+	d.RequestHeaders, d.RequestHeadersOmitted = keepHeaders(r.Headers)
+	d.ResponseHeaders, d.ResponseHeadersOmitted = keepHeaders(l.RespHeaders)
+	e.Detail = &d
 	if l.TS != nil {
 		sec, frac := math.Modf(*l.TS)
 		e.Time = time.Unix(int64(sec), int64(frac*1e9))

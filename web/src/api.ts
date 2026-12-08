@@ -139,6 +139,8 @@ export type Answer = {
 
 export type LogEntry = {
   seq: number
+  /** Names the entry for its own page (/logs/r/<id>), as long as the agent holds it. */
+  id: string
   time: string
   kind: 'http' | 'dns'
   client: string
@@ -157,6 +159,32 @@ export type LogEntry = {
   rcode?: string
   error?: string
   server?: string
+  /** Only from api.logEntry: lists leave it out. */
+  detail?: LogDetail
+}
+
+/** One header line; a sensitive one's value is masked (•••). */
+export type LogHeader = { name: string; value: string }
+
+/** One record of a DNS answer. */
+export type LogRecord = { name: string; type: string; ttl: number; value: string }
+
+/** What only an entry's own page shows. Every list is capped by the agent; *_omitted counts what it left out. */
+export type LogDetail = {
+  request_headers?: LogHeader[]
+  request_headers_omitted?: number
+  response_headers?: LogHeader[]
+  response_headers_omitted?: number
+  /** The request body's size. */
+  bytes_read?: number
+  upstream?: string
+  upstream_status?: number
+  /** How long the upstream took to send its headers. */
+  upstream_ms?: number
+  answer?: LogRecord[]
+  answer_omitted?: number
+  /** Too big for UDP: sent empty with TC set, for the client to ask again over TCP. */
+  truncated?: boolean
 }
 
 export type LogPage = { boot: string; entries: LogEntry[]; last: number }
@@ -310,4 +338,6 @@ export const api = {
     const s = q.toString()
     return request<LogPage>('GET', '/api/logs' + (s ? `?${s}` : ''))
   },
+  /** One entry, with its detail; an ApiError with status 404 once the agent no longer holds it. */
+  logEntry: (id: string) => request<LogEntry>('GET', `/api/logs/${enc(id)}`),
 }

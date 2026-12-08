@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"net/http"
+	"net/http/cookiejar"
 	"strings"
 	"sync"
 	"testing"
@@ -74,6 +75,30 @@ func TestLogsTailAndAfter(t *testing.T) {
 	}
 	if code, _ := f.do("GET", "/api/logs?after=x", nil, nil); code != http.StatusBadRequest {
 		t.Fatalf("bad after: %d", code)
+	}
+}
+
+// TestLogEntry: one entry by id, with its detail; a forgotten one is a 404
+// that says why.
+func TestLogEntry(t *testing.T) {
+	f := newFixture(t)
+	f.login()
+	f.log = append(f.log, agentcmd.LogEntry{Seq: 1, ID: "Zm9vYmFyYmF6cXV4cXV1eA", Kind: "http", Host: "a.dev.example.org", Detail: &agentcmd.LogDetail{
+		RequestHeaders: []agentcmd.LogHeader{{Name: "Cookie", Value: "•••"}},
+		Upstream:       "10.0.50.9:80",
+	}})
+	var e agentcmd.LogEntry
+	if code, body := f.do("GET", "/api/logs/Zm9vYmFyYmF6cXV4cXV1eA", nil, &e); code != http.StatusOK || e.Detail == nil || e.Detail.Upstream != "10.0.50.9:80" || e.Detail.RequestHeaders[0].Value != "•••" {
+		t.Fatalf("found: %d %s", code, body)
+	}
+	code, body := f.do("GET", "/api/logs/AAAAAAAAAAAAAAAAAAAAAA", nil, nil)
+	if code != http.StatusNotFound || !strings.Contains(body, "no longer in the agent's memory: it keeps the last 5000") {
+		t.Fatalf("unknown: %d %s", code, body)
+	}
+	// Like every call, signed in only.
+	f.client.Jar, _ = cookiejar.New(nil)
+	if code, _ := f.do("GET", "/api/logs/Zm9vYmFyYmF6cXV4cXV1eA", nil, nil); code != http.StatusUnauthorized {
+		t.Fatalf("signed out: %d", code)
 	}
 }
 

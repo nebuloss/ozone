@@ -1,20 +1,23 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { type LogEntry } from '../../api'
 import { Banner, Chip, Empty, PageHeader, SearchField, Segmented, Spinner, TextButton, TonalButton, useLive } from '../../kit'
-import { Detail, Row, statusOf, toneOf, type Narrow } from './table'
+import { logEntryHref, logsHref, navigate } from '../../route'
+import { EntryDialog } from './detail'
+import { Row, statusOf, toneOf, type Narrow } from './table'
 import { Freshness, LOG_TAIL, useLog } from './use-log'
 
 /*
  * The agent's requests and DNS queries, as they happen: claudication's
  * request log, fed by the same notices. The agent keeps the last 5000 in
  * memory; this shows the newest, follows new ones while it is not paused,
- * and narrows by clicking a value in a row.
+ * and narrows by clicking a value in a row. A row opens over the page at
+ * its own address (/logs/r/<id>, entry), which is a link to it.
  */
 
 type Kind = 'all' | 'http' | 'dns'
 type Outcome = 'all' | 'errors'
 
-export function Logs({ host }: { host?: string }) {
+export function Logs({ host, entry }: { host?: string; entry?: string }) {
   const [paused, setPaused] = useState(false)
   // A site's page asks for its own requests: the newest 500 of all hosts
   // may hold none of a quiet site's.
@@ -25,8 +28,34 @@ export function Logs({ host }: { host?: string }) {
   const [outcome, setOutcome] = useState<Outcome>('all')
   const [narrow, setNarrow] = useState<Narrow[]>([])
   const [q, setQ] = useState('')
-  const [open, setOpen] = useState<LogEntry | null>(null)
+  // The row last opened from the list, shown at once while its detail is
+  // read. local: a row of an agent older than this UI, which has no id,
+  // so no address of its own.
+  const [picked, setPicked] = useState<LogEntry | null>(null)
+  const [local, setLocal] = useState<LogEntry | null>(null)
+  // Opened from the list, closing goes back to it, as Back would; opened
+  // from a link, closing goes to the list (there is no "back" in the app).
+  const openedHere = useRef(false)
+  useEffect(() => {
+    if (!entry) openedHere.current = false
+  }, [entry])
   const live = useLive()
+
+  const openRow = (e: LogEntry) => {
+    if (!e.id) {
+      setLocal(e)
+      return
+    }
+    setPicked(e)
+    openedHere.current = true
+    navigate(logEntryHref(e.id, host))
+  }
+  const close = () => {
+    if (openedHere.current) {
+      openedHere.current = false
+      window.history.back()
+    } else navigate(logsHref(host))
+  }
 
   const pause = (p: boolean) => {
     setPaused(p)
@@ -145,7 +174,7 @@ export function Logs({ host }: { host?: string }) {
                 </thead>
                 <tbody>
                   {shown.map((e) => (
-                    <Row key={e.seq} e={e} host={host} onOpen={() => setOpen(e)} onNarrow={add} />
+                    <Row key={e.seq} e={e} host={host} onOpen={() => openRow(e)} onNarrow={add} />
                   ))}
                 </tbody>
               </table>
@@ -155,7 +184,16 @@ export function Logs({ host }: { host?: string }) {
             </p>
           </>
         ))}
-      {open && <Detail e={open} onClose={() => setOpen(null)} />}
+      {entry && (
+        <EntryDialog
+          key={entry}
+          id={entry}
+          row={picked?.id === entry ? picked : ((rows ?? []).find((r) => r.id === entry) ?? null)}
+          host={host}
+          onClose={close}
+        />
+      )}
+      {local && <EntryDialog id="" row={local} host={host} onClose={() => setLocal(null)} />}
     </>
   )
 }

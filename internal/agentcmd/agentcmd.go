@@ -143,25 +143,73 @@ func Lookup(ctx context.Context, c *agentcfg.Config, server, name, qtype string)
 // LogEntry and LogPage mirror caddy/accesslog's JSON (agentcmd doesn't
 // import Caddy modules).
 type LogEntry struct {
-	Seq        uint64    `json:"seq"`
-	Time       time.Time `json:"time"`
-	Kind       string    `json:"kind"`   // "http" or "dns"
-	Client     string    `json:"client"` // client IP (no port)
-	Host       string    `json:"host"`   // HTTP Host (no port), or the DNS name asked (no trailing dot, lowercase)
-	Method     string    `json:"method,omitempty"`
-	URI        string    `json:"uri,omitempty"`
-	Proto      string    `json:"proto,omitempty"`
-	TLS        bool      `json:"tls,omitempty"`
-	Status     int       `json:"status,omitempty"` // HTTP status
-	Size       int64     `json:"size,omitempty"`   // response bytes
-	DurationMs float64   `json:"duration_ms"`
-	UserAgent  string    `json:"user_agent,omitempty"`
-	Referer    string    `json:"referer,omitempty"`
-	QType      string    `json:"qtype,omitempty"`  // DNS
-	Result     string    `json:"result,omitempty"` // DNS: zonedns result label (local, nxdomain, nodata, cache, forwarded, servfail, refused, ratelimit, formerr)
-	Rcode      string    `json:"rcode,omitempty"`  // DNS
-	Server     string    `json:"server,omitempty"` // DNS: the DNS server that answered, when forwarded
-	Error      string    `json:"error,omitempty"`
+	Seq        uint64     `json:"seq"`
+	ID         string     `json:"id"`
+	Time       time.Time  `json:"time"`
+	Kind       string     `json:"kind"`   // "http" or "dns"
+	Client     string     `json:"client"` // client IP (no port)
+	Host       string     `json:"host"`   // HTTP Host (no port), or the DNS name asked (no trailing dot, lowercase)
+	Method     string     `json:"method,omitempty"`
+	URI        string     `json:"uri,omitempty"`
+	Proto      string     `json:"proto,omitempty"`
+	TLS        bool       `json:"tls,omitempty"`
+	Status     int        `json:"status,omitempty"` // HTTP status
+	Size       int64      `json:"size,omitempty"`   // response bytes
+	DurationMs float64    `json:"duration_ms"`
+	UserAgent  string     `json:"user_agent,omitempty"`
+	Referer    string     `json:"referer,omitempty"`
+	QType      string     `json:"qtype,omitempty"`  // DNS
+	Result     string     `json:"result,omitempty"` // DNS: zonedns result label (local, nxdomain, nodata, cache, forwarded, servfail, refused, ratelimit, formerr)
+	Rcode      string     `json:"rcode,omitempty"`  // DNS
+	Server     string     `json:"server,omitempty"` // DNS: the DNS server that answered, when forwarded
+	Error      string     `json:"error,omitempty"`
+	Detail     *LogDetail `json:"detail,omitempty"` // only from LogEntryByID
+}
+
+// LogDetail is an entry's detail: see caddy/accesslog's Detail.
+type LogDetail struct {
+	RequestHeaders         []LogHeader `json:"request_headers,omitempty"`
+	RequestHeadersOmitted  int         `json:"request_headers_omitted,omitempty"`
+	ResponseHeaders        []LogHeader `json:"response_headers,omitempty"`
+	ResponseHeadersOmitted int         `json:"response_headers_omitted,omitempty"`
+	BytesRead              int64       `json:"bytes_read,omitempty"`
+	Upstream               string      `json:"upstream,omitempty"`
+	UpstreamStatus         int         `json:"upstream_status,omitempty"`
+	UpstreamMs             float64     `json:"upstream_ms,omitempty"`
+	Answer                 []LogRecord `json:"answer,omitempty"`
+	AnswerOmitted          int         `json:"answer_omitted,omitempty"`
+	Truncated              bool        `json:"truncated,omitempty"`
+}
+
+// LogHeader is one header line, its value masked when sensitive.
+type LogHeader struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// LogRecord is one record of a DNS answer.
+type LogRecord struct {
+	Name  string `json:"name"`
+	Type  string `json:"type"`
+	TTL   uint32 `json:"ttl"`
+	Value string `json:"value"`
+}
+
+// ErrLogGone is an entry the agent's log no longer holds (or never did).
+var ErrLogGone = errors.New("the agent no longer holds this entry")
+
+// LogEntryByID returns one entry of the agent's live log, with its
+// detail; ErrLogGone when the agent no longer holds it.
+func LogEntryByID(ctx context.Context, c *agentcfg.Config, id string) (*LogEntry, error) {
+	var e LogEntry
+	if err := newAdmin(c.AdminListen).getJSON(ctx, "/ozone/logs/"+url.PathEscape(id), &e); err != nil {
+		var he *HTTPError
+		if errors.As(err, &he) && he.Status == http.StatusNotFound {
+			return nil, fmt.Errorf("%w: %s", ErrLogGone, err)
+		}
+		return nil, err
+	}
+	return &e, nil
 }
 
 // LogPage is a page of the agent's live log.

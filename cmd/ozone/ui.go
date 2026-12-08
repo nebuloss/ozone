@@ -98,11 +98,12 @@ func runUI(listen, config string, level slog.Level) error {
 		Status: func(ctx context.Context, c *agentcfg.Config) (*agentcmd.Report, error) {
 			return agentcmd.StatusConfig(ctx, c, time.Now())
 		},
-		Lookup:  agentcmd.Lookup,
-		Logs:    agentcmd.Logs,
-		Runtime: agentcmd.AgentRuntime,
-		Version: version.String(),
-		Logger:  logger,
+		Lookup:   agentcmd.Lookup,
+		Logs:     agentcmd.Logs,
+		LogEntry: agentcmd.LogEntryByID,
+		Runtime:  agentcmd.AgentRuntime,
+		Version:  version.String(),
+		Logger:   logger,
 	})
 	if err != nil {
 		return err

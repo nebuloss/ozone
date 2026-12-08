@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { type LogEntry } from '../../api'
 import { Icon } from '../../icons'
-import { Banner, Chip, Dialog, Empty, SectionTitle, Spinner, TextButton, fmtBytes } from '../../kit'
-import { Link, siteHref } from '../../router'
+import { Banner, Chip, Empty, SectionTitle, Spinner, fmtBytes } from '../../kit'
+import { Link } from '../../router'
 import { useLog } from './use-log'
 
-/* The log's rows, as a table row, as a dialog with every field, and as the overview's short list. */
+/* The log's rows, as a table row and as the overview's short list (detail.tsx opens one). */
 
 export type Narrow = { field: 'client' | 'host' | 'status'; value: string }
 
@@ -33,13 +33,13 @@ export function stamp(iso: string) {
   return today ? time : `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${time}`
 }
 
-function millis(ms: number) {
+export function millis(ms: number) {
   if (ms < 1) return '<1ms'
   return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`
 }
 
 /** A response's size; '' when it has none. */
-const size = (n: number | undefined) => (n === undefined ? '' : fmtBytes(n))
+export const size = (n: number | undefined) => (n === undefined ? '' : fmtBytes(n))
 
 function Cell({ children, className = '' }: { children: ReactNode; className?: string }) {
   return <td className={`px-3 py-2 align-middle first:pl-5 last:pr-5 ${className}`}>{children}</td>
@@ -62,7 +62,7 @@ function Pick({ onClick, title, children }: { onClick: () => void; title: string
   )
 }
 
-function StatusChip({ e }: { e: LogEntry }) {
+export function StatusChip({ e }: { e: LogEntry }) {
   const tone = toneOf(e)
   return <Chip tone={tone === 'plain' ? 'plain' : tone}>{statusOf(e)}</Chip>
 }
@@ -136,52 +136,6 @@ export function Row({ e, host, onOpen, onNarrow }: { e: LogEntry; host?: string;
       <Cell className={`whitespace-nowrap tabular-nums ${e.duration_ms >= 1000 ? 'text-warning' : ''}`}>{millis(e.duration_ms)}</Cell>
       <Cell className="whitespace-nowrap text-on-surface-variant tabular-nums">{e.kind === 'http' ? size(e.size) : ''}</Cell>
     </tr>
-  )
-}
-
-export function Detail({ e, onClose }: { e: LogEntry; onClose: () => void }) {
-  const rows: [string, ReactNode][] = [
-    ['Time', <span className="font-mono text-xs">{e.time}</span>],
-    ['Client', <span className="font-mono">{e.client}</span>],
-  ]
-  if (e.kind === 'http') {
-    rows.push(
-      ['Site', <Link to={siteHref(e.host)}>{e.host}</Link>],
-      ['Request', <span className="font-mono text-xs break-all">{`${e.method} ${e.uri}`}</span>],
-      ['Protocol', `${e.proto ?? ''}${e.tls ? ' over TLS' : ''}`],
-      ['Status', <StatusChip e={e} />],
-      ['Size', size(e.size)],
-      ['Duration', millis(e.duration_ms)],
-      ['User agent', <span className="text-xs break-all">{e.user_agent || '—'}</span>],
-      ['Referer', <span className="text-xs break-all">{e.referer || '—'}</span>],
-    )
-  } else {
-    rows.push(
-      ['Name', <span className="font-mono break-all">{e.host}</span>],
-      ['Type', <span className="font-mono">{e.qtype}</span>],
-      ['Result', <StatusChip e={e} />],
-      ['Code', <span className="font-mono">{e.rcode}</span>],
-      ['Answered by', e.server ?? (e.result === 'local' ? 'this agent' : '—')],
-      ['Duration', millis(e.duration_ms)],
-    )
-  }
-  if (e.error) rows.push(['Error', <span className="text-error break-words">{e.error}</span>])
-  return (
-    <Dialog
-      wide
-      title={e.kind === 'http' ? `${e.method ?? ''} ${e.host}` : `${e.qtype ?? ''} ${e.host}`}
-      onClose={onClose}
-      actions={<TextButton onClick={onClose}>Close</TextButton>}
-    >
-      <dl className="m-0 grid grid-cols-[8rem_1fr] gap-x-4 gap-y-2 text-on-surface">
-        {rows.map(([k, v]) => (
-          <div key={k} className="contents">
-            <dt className="text-sm text-on-surface-variant">{k}</dt>
-            <dd className="m-0 min-w-0">{v}</dd>
-          </div>
-        ))}
-      </dl>
-    </Dialog>
   )
 }
 

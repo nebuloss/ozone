@@ -3,6 +3,7 @@ package accesslog
 import (
 	"math"
 	"net"
+	"net/http"
 	"time"
 
 	"github.com/caddyserver/caddy/v2"
@@ -22,11 +23,16 @@ func init() {
 //
 // It replaces encoding every request as JSON and parsing the JSON back
 // (Writer): under load that round trip was a fifth of the agent's CPU.
-// The request is read from Caddy's LoggableHTTPRequest itself, not from
-// what it would log, so no header is walked but the two kept.
+// The request is read from Caddy's LoggableHTTPRequest itself, and the
+// response's headers from its LoggableHTTPHeader, not from what they
+// would log: the headers are copied once, masked and capped (Detail).
 type Encoder struct {
 	e     Entry
+	d     Detail
 	errID string
+	// repl is the request's replacer, where reverse_proxy leaves which
+	// upstream it used: read when the entry is encoded, after the proxying.
+	repl *caddy.Replacer
 }
 
 // CaddyModule returns the Caddy module information.
@@ -55,6 +61,11 @@ func (x *Encoder) EncodeEntry(ent zapcore.Entry, fields []zapcore.Field) (*zapbu
 	if e.Method != "" || e.Host != "" {
 		e.Kind = "http"
 		e.Time = ent.Time
+		d := c.d
+		if c.repl != nil {
+			upstream(c.repl, &d)
+		}
+		e.Detail = &d
 		if c.errID != "" {
 			if e.Error == "" {
 				e.Error = ent.Message
@@ -66,20 +77,49 @@ func (x *Encoder) EncodeEntry(ent zapcore.Entry, fields []zapcore.Field) (*zapbu
 	return pool.Get(), nil
 }
 
+// upstream copies into d what reverse_proxy left in the replacer about
+// the upstream it used last (after retries, the one that answered).
+func upstream(repl *caddy.Replacer, d *Detail) {
+	if v, ok := repl.Get("http.reverse_proxy.upstream.hostport"); ok {
+		d.Upstream, _ = v.(string)
+	}
+	if v, ok := repl.Get("http.reverse_proxy.status_code"); ok {
+		d.UpstreamStatus, _ = v.(int)
+	}
+	if v, ok := repl.Get("http.reverse_proxy.upstream.latency"); ok {
+		if l, ok := v.(time.Duration); ok {
+			d.UpstreamMs = float64(l) / float64(time.Millisecond)
+		}
+	}
+}
+
 // The fields of an access log entry Caddy adds (modules/caddyhttp/server.go
 // logRequest); the rest are dropped.
 
 func (x *Encoder) AddObject(key string, m zapcore.ObjectMarshaler) error {
-	if key != "request" {
-		return nil
-	}
-	switch r := m.(type) {
-	case caddyhttp.LoggableHTTPRequest:
-		x.request(r)
-	case *caddyhttp.LoggableHTTPRequest:
-		x.request(*r)
-	default:
-		return m.MarshalLogObject(&requestFields{e: &x.e})
+	switch key {
+	case "request":
+		switch r := m.(type) {
+		case caddyhttp.LoggableHTTPRequest:
+			x.request(r)
+		case *caddyhttp.LoggableHTTPRequest:
+			x.request(*r)
+		default:
+			return m.MarshalLogObject(&requestFields{e: &x.e, d: &x.d})
+		}
+	case "resp_headers":
+		switch h := m.(type) {
+		case caddyhttp.LoggableHTTPHeader:
+			x.d.ResponseHeaders, x.d.ResponseHeadersOmitted = keepHeaders(h.Header)
+		case *caddyhttp.LoggableHTTPHeader:
+			x.d.ResponseHeaders, x.d.ResponseHeadersOmitted = keepHeaders(h.Header)
+		default:
+			hf := &headerFields{h: http.Header{}}
+			if err := m.MarshalLogObject(hf); err != nil {
+				return err
+			}
+			x.d.ResponseHeaders, x.d.ResponseHeadersOmitted = keepHeaders(hf.h)
+		}
 	}
 	return nil
 }
@@ -100,6 +140,8 @@ func (x *Encoder) request(r caddyhttp.LoggableHTTPRequest) {
 	x.e.TLS = r.TLS != nil
 	x.e.UserAgent = r.Header.Get("User-Agent")
 	x.e.Referer = r.Header.Get("Referer")
+	x.d.RequestHeaders, x.d.RequestHeadersOmitted = keepHeaders(r.Header)
+	x.repl, _ = r.Context().Value(caddy.ReplacerCtxKey).(*caddy.Replacer)
 }
 
 func (x *Encoder) AddInt64(key string, v int64) {
@@ -108,6 +150,8 @@ func (x *Encoder) AddInt64(key string, v int64) {
 		x.e.Status = int(v)
 	case "size":
 		x.e.Size = v
+	case "bytes_read":
+		x.d.BytesRead = v
 	}
 }
 
@@ -162,6 +206,7 @@ func (x *Encoder) OpenNamespace(string)                          {}
 type requestFields struct {
 	discard
 	e *Entry
+	d *Detail
 }
 
 func (r *requestFields) AddString(key, v string) {
@@ -188,39 +233,38 @@ func (r *requestFields) AddObject(key string, m zapcore.ObjectMarshaler) error {
 	case "tls":
 		r.e.TLS = true
 	case "headers":
-		return m.MarshalLogObject(&headerFields{e: r.e})
+		hf := &headerFields{h: http.Header{}}
+		if err := m.MarshalLogObject(hf); err != nil {
+			return err
+		}
+		r.e.UserAgent = hf.h.Get("User-Agent")
+		r.e.Referer = hf.h.Get("Referer")
+		r.d.RequestHeaders, r.d.RequestHeadersOmitted = keepHeaders(hf.h)
 	}
 	return nil
 }
 
+// headerFields reads headers logged some other way than as Caddy's
+// LoggableHTTPHeader: a list of values per name.
 type headerFields struct {
 	discard
-	e *Entry
+	h http.Header
 }
 
-func (h *headerFields) AddArray(key string, m zapcore.ArrayMarshaler) error {
-	var dst *string
-	switch key {
-	case "User-Agent":
-		dst = &h.e.UserAgent
-	case "Referer":
-		dst = &h.e.Referer
-	default:
-		return nil
-	}
-	return m.MarshalLogArray(&firstString{dst: dst})
+func (f *headerFields) AddArray(key string, m zapcore.ArrayMarshaler) error {
+	return m.MarshalLogArray(&stringList{h: f.h, key: key})
 }
 
-type firstString struct {
+// AddString: a header logged as one value (Caddy's REDACTED, say).
+func (f *headerFields) AddString(key, v string) { f.h[key] = append(f.h[key], v) }
+
+type stringList struct {
 	discardArray
-	dst *string
+	h   http.Header
+	key string
 }
 
-func (f *firstString) AppendString(v string) {
-	if *f.dst == "" {
-		*f.dst = v
-	}
-}
+func (l *stringList) AppendString(v string) { l.h[l.key] = append(l.h[l.key], v) }
 
 // discard is an ObjectEncoder that keeps nothing.
 type discard struct{}
@@ -282,5 +326,5 @@ func (discardArray) AppendReflected(any) error                  { return nil }
 var (
 	_ zapcore.Encoder       = (*Encoder)(nil)
 	_ zapcore.ObjectEncoder = (*requestFields)(nil)
-	_ zapcore.ArrayEncoder  = (*firstString)(nil)
+	_ zapcore.ArrayEncoder  = (*stringList)(nil)
 )

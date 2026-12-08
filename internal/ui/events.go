@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -37,6 +38,9 @@ const (
 	logPace = 500 * time.Millisecond
 	// How much of the log a tab is shown when it opens.
 	logTail = 500
+	// How many entries the agent keeps (caddy/accesslog's Capacity, which
+	// agentcmd doesn't import), for the message saying one is gone.
+	logCapacity = 5000
 	// How often config.yaml and the database are looked at.
 	filePoll = 2 * time.Second
 )
@@ -301,4 +305,27 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request, _ *session) {
 		p.Entries = []agentcmd.LogEntry{}
 	}
 	writeJSON(w, http.StatusOK, p)
+}
+
+// logEntry is GET /api/logs/{id}: one entry of the agent's log, with its
+// detail (headers, upstream, DNS answer), for its own page, which a link
+// opens. 404 once the agent no longer holds it.
+func (s *Server) logEntry(w http.ResponseWriter, r *http.Request, _ *session) {
+	if s.cfg.LogEntry == nil {
+		writeError(w, http.StatusNotImplemented, "this agent keeps no log")
+		return
+	}
+	_, _, c, ok := s.load(w, r)
+	if !ok {
+		return
+	}
+	e, err := s.cfg.LogEntry(r.Context(), c, r.PathValue("id"))
+	switch {
+	case errors.Is(err, agentcmd.ErrLogGone):
+		writeError(w, http.StatusNotFound, fmt.Sprintf("This request is no longer in the agent's memory: it keeps the last %d, and forgets them when it restarts.", logCapacity))
+	case err != nil:
+		writeError(w, http.StatusBadGateway, "the agent's log can't be read: "+err.Error())
+	default:
+		writeJSON(w, http.StatusOK, e)
+	}
 }
