@@ -324,7 +324,7 @@ func TestFirstRunNeedsConsole(t *testing.T) {
 	f := newBareFixture(t, false)
 	f.start()
 	code, body := f.do("GET", "/api/session", nil, nil)
-	if code != http.StatusUnauthorized || !strings.Contains(body, `"needs_setup":true`) || !strings.Contains(body, `"min_password_len":12`) || !strings.Contains(body, `"agent":{"name":"dev"`) {
+	if code != http.StatusUnauthorized || !strings.Contains(body, `"needs_setup":true`) || !strings.Contains(body, `"min_password_len":8`) || !strings.Contains(body, `"agent":{"name":"dev"`) {
 		t.Fatalf("first run: %d %s", code, body)
 	}
 	code, body = f.do("POST", "/api/login", map[string]string{"user": "admin", "password": password}, nil)

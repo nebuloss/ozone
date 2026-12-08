@@ -37,7 +37,7 @@ const (
 var failureBackoff = time.Second
 
 // MinPasswordLen is the shortest password the account takes.
-const MinPasswordLen = 12
+const MinPasswordLen = 8
 
 // CheckUser explains why a user name can't be used, or returns nil.
 func CheckUser(user string) error {

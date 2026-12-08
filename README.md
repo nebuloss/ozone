@@ -34,12 +34,19 @@ arm64). On an agent's container:
 curl -fsSL https://raw.githubusercontent.com/nebuloss/ozone/main/scripts/install.sh | sh -s -- --systemd
 ```
 
+On Alpine (OpenRC; the binary is static, so musl is fine), install `curl`
+first and use `--openrc` instead: `/etc/init.d/ozone` and `ozone-ui`,
+supervised by `supervise-daemon`, logging to syslog, with the same
+settings as the systemd units (ports below 1024 through
+`cap_net_bind_service` alone, `ozone apply` after each start).
+
 In a Proxmox unprivileged container, Certimate's files bind-mounted
 read-only (`/certs/<scope>`) are `root:root` 0640 there, so the `ozone`
-user can't read the keys. Add `--cert-group root`: both units then read
-them through that group (a `certs.conf` drop-in, kept on later installs).
-The unit also lets the agent bind its address before DHCP has given it,
-so a slow lease at boot can't leave it on an old address.
+user can't read the keys. Add `--cert-group root`: both services then read
+them through that group (systemd: a `certs.conf` drop-in; OpenRC: the
+`ozone` user joins the group; kept on later installs either way).
+Both also let the agent bind its address before DHCP has given it, so a
+slow lease at boot can't leave it on an old address.
 
 An agent's configuration has two parts:
 
@@ -126,7 +133,7 @@ port 81: open `http://<agent address>:2080/`. Its one account is set on
 the agent's console only, never from the web:
 
 ```sh
-ozone passwd    # user (--user, default admin) and password (12 characters at least)
+ozone passwd    # user (--user, default admin) and password (8 characters at least)
 ```
 
 Until then the login page says to run it. Then give the UI its own site
@@ -164,7 +171,7 @@ An agent whose config.yaml still has `zones`, `dns`, `sites` or
 until they move:
 
 ```sh
-sudo sh install.sh --systemd    # the new release and units
+sudo sh install.sh --systemd    # the new release and units (--openrc on Alpine)
 ozone import                    # those sections, and /etc/ozone/ui.passwd, into the database
 ozone apply
 systemctl restart ozone-ui

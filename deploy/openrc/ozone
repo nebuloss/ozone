@@ -1,0 +1,58 @@
+#!/sbin/openrc-run
+# ozone agent (Caddy reverse proxy and DNS for one zone), for OpenRC
+# (Alpine). The same service as deploy/ozone.service; see the comments
+# there for the why of each setting.
+
+description="ozone agent (Caddy reverse proxy and DNS for one zone)"
+
+supervisor=supervise-daemon
+command=/usr/local/bin/ozone
+# --resume: start on the last applied config, before anything is applied.
+command_args="run --resume"
+command_user="ozone:ozone"
+# Ports 53, 80 and 443 without root.
+capabilities="^cap_net_bind_service"
+directory=/var/lib/ozone
+respawn_delay=2
+respawn_max=0
+# As many open files as the container allows (systemd asks for 1048576;
+# an unprivileged container caps it, at 524288 on pve).
+rc_ulimit="-n $(ulimit -Hn)"
+# Caddy's autosaved config and storage.
+export XDG_CONFIG_HOME=/var/lib/ozone/config
+export XDG_DATA_HOME=/var/lib/ozone/data
+# Caddy logs to stderr: into syslog, as the journal has it under systemd.
+output_logger="logger -t ozone -p daemon.info"
+error_logger="logger -t ozone -p daemon.notice"
+
+depend() {
+	need net
+	use logger dns
+	after firewall
+}
+
+start_pre() {
+	checkpath -d -m 0700 -o ozone:ozone /var/lib/ozone
+	# Bind the configured address before the interface has it (boot
+	# before DHCP: the 2026-12-07 outage). A host that refuses it still
+	# starts the agent.
+	sysctl -q -w net.ipv4.ip_nonlocal_bind=1 net.ipv6.ip_nonlocal_bind=1 2>/dev/null || true
+}
+
+start_post() {
+	# Nothing to apply before provisioning has written config.yaml.
+	[ -f /etc/ozone/config.yaml ] || return 0
+	# The configuration is the source of truth: apply it once the admin
+	# API answers (a no-op if nothing changed). If it doesn't validate, the
+	# agent keeps its last config and `ozone check` says why.
+	i=0
+	while [ $i -lt 20 ]; do
+		if su -s /bin/sh ozone -c "$command apply" >/dev/null 2>&1; then
+			return 0
+		fi
+		i=$((i + 1))
+		sleep 0.5
+	done
+	ewarn "ozone apply failed: run ozone check"
+	return 0
+}

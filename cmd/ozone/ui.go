@@ -51,7 +51,7 @@ func init() {
 		Name:  "passwd",
 		Usage: "[--user <name>] [--config <config.yaml>]",
 		Short: "Set the web UI's account",
-		Long: "Reads a password (at least 12 characters) from the terminal or from stdin, and sets the web UI's account in the database, " +
+		Long: "Reads a password (at least 8 characters) from the terminal or from stdin, and sets the web UI's account in the database, " +
 			"replacing the one there without asking for it: the way back in when the password is lost. Every open session ends.",
 		CobraFunc: func(cmd *cobra.Command) {
 			f := cmd.Flags()

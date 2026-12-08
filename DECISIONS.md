@@ -3,6 +3,26 @@
 Every deviation from PLAN.md, and every choice the plan leaves open, with
 the reason. Newest first.
 
+## 2026-12-08: Alpine (OpenRC), and an 8-character password minimum
+
+- **`install.sh --openrc`** installs `deploy/openrc/ozone` and `ozone-ui`
+  for Alpine, the owner's choice for the agents' containers (lighter, and
+  built with the community-scripts installer like the other guests). The
+  binary needs nothing: it is static. Each systemd setting has its
+  OpenRC counterpart: `capabilities=^cap_net_bind_service` for
+  `AmbientCapabilities`, `start_pre` for the non-local bind sysctl,
+  `start_post` retrying `ozone apply` until the admin API answers (no
+  sd_notify readiness here), `--cert-group` as group membership (OpenRC
+  starts services with the user's groups), Caddy's stderr to syslog. The
+  systemd sandboxing (ProtectSystem and the rest) has no OpenRC
+  equivalent; the container is the boundary there.
+- **The open-file limit is the container's hard limit** (`ulimit -Hn`):
+  OpenRC refuses to raise it past that, where systemd silently capped
+  LimitNOFILE=1048576 to the same 524288 on pve.
+- **The web UI's password minimum is 8 characters, not 12**, the owner's
+  call: the account is reached only from the zone's admin networks, and
+  the owner sets the passwords.
+
 ## 2026-12-08: migration finished (phases 4 to 7)
 
 All five agents run v0.5.1 and every NPM is gone. Deployed names follow

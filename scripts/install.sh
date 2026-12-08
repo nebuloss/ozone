@@ -3,10 +3,11 @@
 # ozone installer.
 #
 #   curl -fsSL https://raw.githubusercontent.com/nebuloss/ozone/main/scripts/install.sh | sh -s -- --systemd
+#   curl -fsSL https://raw.githubusercontent.com/nebuloss/ozone/main/scripts/install.sh | sh -s -- --openrc
 #
 # Downloads the release archive for this machine, checks its SHA-256 against
 # the published checksum file, and installs ozone (the agent) into
-# PREFIX/bin. Nothing else is written unless --systemd is given.
+# PREFIX/bin. Nothing else is written unless --systemd or --openrc is given.
 #
 # Environment:
 #   OZONE_VERSION   tag to install, e.g. v0.1.0     (default: latest release)
@@ -16,11 +17,14 @@
 # Flags:
 #   --systemd         also create the ozone user, /etc/ozone, the agent's
 #                     unit and the web UI's, and (re)start them
-#   --cert-group <g>  with --systemd: let both units read the certificates
-#                     through group <g> (a drop-in, certs.conf). Certimate's
-#                     files bind-mounted into an unprivileged container are
-#                     root:root 0640 there: use --cert-group root. Kept on
-#                     later installs without the flag.
+#   --openrc          the same for OpenRC (Alpine): /etc/init.d/ozone and
+#                     ozone-ui, added to the default runlevel and (re)started
+#   --cert-group <g>  with --systemd or --openrc: let both services read the
+#                     certificates through group <g> (systemd: a drop-in,
+#                     certs.conf; OpenRC: the ozone user joins <g>).
+#                     Certimate's files bind-mounted into an unprivileged
+#                     container are root:root 0640 there: use --cert-group
+#                     root. Kept on later installs without the flag.
 #   --uninstall       remove what this script installed (keeps /var/lib/ozone)
 #   --version <tag>   same as OZONE_VERSION
 #   --prefix <path>   same as PREFIX
@@ -32,6 +36,7 @@ BINARIES="ozone"
 PREFIX="${PREFIX:-/usr/local}"
 VERSION="${OZONE_VERSION:-}"
 WITH_SYSTEMD=0
+WITH_OPENRC=0
 UNINSTALL=0
 CERT_GROUP=""
 
@@ -46,6 +51,7 @@ need() { command -v "$1" >/dev/null 2>&1 || die "$1 is required but not installe
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--systemd) WITH_SYSTEMD=1 ;;
+	--openrc) WITH_OPENRC=1 ;;
 	--uninstall) UNINSTALL=1 ;;
 	--cert-group)
 		shift
@@ -63,7 +69,7 @@ while [ $# -gt 0 ]; do
 		PREFIX="$1"
 		;;
 	-h | --help)
-		sed -n '3,27p' "$0" | sed 's/^# \{0,1\}//'
+		sed -n '3,31p' "$0" | sed 's/^# \{0,1\}//'
 		exit 0
 		;;
 	*) die "unknown option: $1 (try --help)" ;;
@@ -81,11 +87,15 @@ SERVICE="ozone"
 STATE="/var/lib/ozone"
 UNIT="/etc/systemd/system/$SERVICE.service"
 UI_UNIT="/etc/systemd/system/$SERVICE-ui.service"
+INITD="/etc/init.d/$SERVICE"
+UI_INITD="/etc/init.d/$SERVICE-ui"
 SERVICE_USER="$SERVICE"
+WITH_SERVICE=$((WITH_SYSTEMD + WITH_OPENRC))
+[ "$WITH_SERVICE" -le 1 ] || die "--systemd and --openrc exclude each other"
 
 if [ "$(id -u)" -eq 0 ]; then
 	SUDO=""
-elif [ "$WITH_SYSTEMD" -eq 0 ] && writable "$PREFIX/bin"; then
+elif [ "$WITH_SERVICE" -eq 0 ] && writable "$PREFIX/bin"; then
 	SUDO=""
 elif command -v sudo >/dev/null 2>&1; then
 	SUDO="sudo"
@@ -100,14 +110,21 @@ if [ "$UNINSTALL" -eq 1 ]; then
 		$SUDO rm -rf "$UNIT.d" "$UI_UNIT.d"
 		$SUDO systemctl daemon-reload
 	fi
+	if [ -f "$INITD" ]; then
+		for svc in "$SERVICE" "$SERVICE-ui"; do
+			$SUDO rc-service "$svc" stop 2>/dev/null || true
+			$SUDO rc-update del "$svc" default 2>/dev/null || true
+		done
+		$SUDO rm -f "$INITD" "$UI_INITD"
+	fi
 	for b in $BINARIES; do $SUDO rm -f "$PREFIX/bin/$b"; done
 	say "ozone removed; $STATE is kept"
 	exit 0
 fi
 
 if [ -n "$CERT_GROUP" ]; then
-	[ "$WITH_SYSTEMD" -eq 1 ] || die "--cert-group needs --systemd"
-	getent group "$CERT_GROUP" >/dev/null 2>&1 || die "no group $CERT_GROUP"
+	[ "$WITH_SERVICE" -eq 1 ] || die "--cert-group needs --systemd or --openrc"
+	grep -q "^$CERT_GROUP:" /etc/group || die "no group $CERT_GROUP"
 fi
 need curl
 need tar
@@ -145,12 +162,76 @@ for b in $BINARIES; do
 done
 say "installed ozone $VERSION into $PREFIX/bin"
 
+# The ozone user and the directories both services share.
+setup_user_and_dirs() {
+	if ! id "$SERVICE_USER" >/dev/null 2>&1; then
+		if command -v useradd >/dev/null 2>&1; then
+			$SUDO useradd --system --no-create-home --home-dir "$STATE" \
+				--shell /usr/sbin/nologin "$SERVICE_USER"
+		else
+			# BusyBox (Alpine)
+			$SUDO addgroup -S "$SERVICE_USER"
+			$SUDO adduser -S -D -H -h "$STATE" -s /sbin/nologin -G "$SERVICE_USER" "$SERVICE_USER"
+		fi
+	fi
+	# config.yaml is root's: provisioning writes it, everything reads it.
+	# What the web UI edits is in the database, in the state directory
+	# both services share (the ozone user's, 0700).
+	$SUDO install -d -m 0755 -o root -g root /etc/ozone
+	if $SUDO test -f /etc/ozone/config.yaml; then
+		$SUDO chown root:root /etc/ozone/config.yaml
+		$SUDO chmod 0644 /etc/ozone/config.yaml
+	fi
+	$SUDO install -d -m 0700 -o "$SERVICE_USER" -g "$SERVICE_USER" "$STATE"
+	if $SUDO test -f "$STATE/ozone.db"; then
+		$SUDO chown "$SERVICE_USER:$SERVICE_USER" "$STATE/ozone.db"
+		$SUDO chmod 0600 "$STATE/ozone.db"
+	fi
+}
+
+next_steps() {
+	restart="$1"
+	if ! $SUDO test -f /etc/ozone/config.yaml; then
+		say "next: write /etc/ozone/config.yaml (examples: https://github.com/$REPO/tree/main/deploy/agents),"
+		say "then: ozone import && ozone apply && $restart"
+	elif $SUDO grep -qE '^(zones|dns|sites|proxy_protocol):' /etc/ozone/config.yaml ||
+		$SUDO test -f /etc/ozone/ui.passwd; then
+		say "next: ozone import && ozone apply && $restart"
+		say "(moves zones, dns, sites and the web UI's account into $STATE/ozone.db)"
+	fi
+	say "web UI: ozone passwd (its account, set on this console only), then open http://<this address>:2080/ (or its ui name)"
+}
+
+if [ "$WITH_OPENRC" -eq 1 ]; then
+	need rc-service
+	need rc-update
+	setup_user_and_dirs
+	for svc in "$SERVICE" "$SERVICE-ui"; do
+		sed "s#/usr/local/bin/#$PREFIX/bin/#g" "$TMP/$name/deploy/openrc/$svc" |
+			$SUDO tee "/etc/init.d/$svc" >/dev/null
+		$SUDO chmod 0755 "/etc/init.d/$svc"
+		$SUDO rc-update add "$svc" default >/dev/null
+	done
+	if [ -n "$CERT_GROUP" ]; then
+		# OpenRC starts the services with the user's groups (initgroups).
+		if command -v usermod >/dev/null 2>&1; then
+			$SUDO usermod -a -G "$CERT_GROUP" "$SERVICE_USER"
+		else
+			$SUDO addgroup "$SERVICE_USER" "$CERT_GROUP"
+		fi
+		say "both services read the certificates through group $CERT_GROUP"
+	fi
+	$SUDO rc-service "$SERVICE" restart >/dev/null
+	if $SUDO test -f /etc/ozone/config.yaml; then
+		$SUDO rc-service "$SERVICE-ui" restart >/dev/null
+	fi
+	say "$SERVICE and $SERVICE-ui added to the default runlevel and (re)started"
+	next_steps "rc-service $SERVICE-ui restart"
+fi
+
 if [ "$WITH_SYSTEMD" -eq 1 ]; then
 	need systemctl
-	if ! id "$SERVICE_USER" >/dev/null 2>&1; then
-		$SUDO useradd --system --no-create-home --home-dir "$STATE" \
-			--shell /usr/sbin/nologin "$SERVICE_USER"
-	fi
+	setup_user_and_dirs
 	sed "s#/usr/local/bin/#$PREFIX/bin/#g" "$TMP/$name/deploy/$SERVICE.service" |
 		$SUDO tee "$UNIT" >/dev/null
 	sed "s#/usr/local/bin/#$PREFIX/bin/#g" "$TMP/$name/deploy/$SERVICE-ui.service" |
@@ -168,30 +249,9 @@ if [ "$WITH_SYSTEMD" -eq 1 ]; then
 	fi
 	$SUDO systemctl daemon-reload
 	$SUDO systemctl enable "$SERVICE.service" "$SERVICE-ui.service" >/dev/null
-	# config.yaml is root's: provisioning writes it, everything reads it.
-	# What the web UI edits is in the database, in the state directory
-	# both units share (the ozone user's, 0700).
-	$SUDO install -d -m 0755 -o root -g root /etc/ozone
-	if $SUDO test -f /etc/ozone/config.yaml; then
-		$SUDO chown root:root /etc/ozone/config.yaml
-		$SUDO chmod 0644 /etc/ozone/config.yaml
-	fi
-	$SUDO install -d -m 0700 -o "$SERVICE_USER" -g "$SERVICE_USER" "$STATE"
-	if $SUDO test -f "$STATE/ozone.db"; then
-		$SUDO chown "$SERVICE_USER:$SERVICE_USER" "$STATE/ozone.db"
-		$SUDO chmod 0600 "$STATE/ozone.db"
-	fi
 	$SUDO systemctl restart "$SERVICE.service"
 	# Skipped by systemd until config.yaml exists.
 	$SUDO systemctl restart "$SERVICE-ui.service"
 	say "$SERVICE.service and $SERVICE-ui.service enabled and (re)started"
-	if ! $SUDO test -f /etc/ozone/config.yaml; then
-		say "next: write /etc/ozone/config.yaml (examples: https://github.com/$REPO/tree/main/deploy/agents),"
-		say "then: ozone import && ozone apply && systemctl restart $SERVICE-ui"
-	elif $SUDO grep -qE '^(zones|dns|sites|proxy_protocol):' /etc/ozone/config.yaml ||
-		$SUDO test -f /etc/ozone/ui.passwd; then
-		say "next: ozone import && ozone apply && systemctl restart $SERVICE-ui"
-		say "(moves zones, dns, sites and the web UI's account into $STATE/ozone.db)"
-	fi
-	say "web UI: ozone passwd (its account, set on this console only), then open http://<this address>:2080/ (or its ui name)"
+	next_steps "systemctl restart $SERVICE-ui"
 fi

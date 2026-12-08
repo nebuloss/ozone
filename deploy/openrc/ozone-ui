@@ -1,0 +1,31 @@
+#!/sbin/openrc-run
+# ozone web UI (sites, zones and DNS of this agent), for OpenRC (Alpine).
+# The same service as deploy/ozone-ui.service. Its account is set on the
+# console: ozone passwd (never from the web).
+
+description="ozone web UI"
+
+supervisor=supervise-daemon
+command=/usr/local/bin/ozone
+command_args="ui"
+command_user="ozone:ozone"
+directory=/var/lib/ozone
+respawn_delay=2
+respawn_max=0
+output_logger="logger -t ozone-ui -p daemon.info"
+error_logger="logger -t ozone-ui -p daemon.notice"
+
+depend() {
+	need net
+	use logger
+	after ozone
+}
+
+start_pre() {
+	# Skipped until provisioning has written config.yaml.
+	if [ ! -f /etc/ozone/config.yaml ]; then
+		eerror "/etc/ozone/config.yaml is missing"
+		return 1
+	fi
+	checkpath -d -m 0700 -o ozone:ozone /var/lib/ozone
+}
