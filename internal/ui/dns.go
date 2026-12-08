@@ -145,13 +145,6 @@ func (s *Server) dns(w http.ResponseWriter, r *http.Request, _ *session) {
 	writeJSON(w, http.StatusOK, dnsOf(d, c))
 }
 
-// writeDNS answers a DNS change with the page as it now is.
-func (s *Server) writeDNS(w http.ResponseWriter, r *http.Request) {
-	if _, d, c, ok := s.load(w, r); ok {
-		writeJSON(w, http.StatusOK, dnsOf(d, c))
-	}
-}
-
 // putDNSSettings switches DNS on or off and sets where it listens and
 // whom it answers.
 func (s *Server) putDNSSettings(w http.ResponseWriter, r *http.Request, se *session) {
@@ -172,25 +165,23 @@ func (s *Server) putDNSSettings(w http.ResponseWriter, r *http.Request, se *sess
 			return
 		}
 		set.RateLimit = *in.RateLimit
-	} else if d, err := s.cfg.Store.Data(r.Context()); err == nil {
-		set.RateLimit = d.DNS.RateLimit
-	} else {
-		set.RateLimit = store.DefaultDNSRateLimit
 	}
-	if _, err := s.change(r.Context(), func(tx *store.Tx) error { return tx.SetDNS(r.Context(), set) }, nil); err != nil {
-		changeError(w, err)
+	if _, ok := s.commit(w, r, func(tx *store.Tx) error {
+		// The current rate limit as this change sees it.
+		if in.RateLimit == nil {
+			d, err := tx.Data(r.Context())
+			if err != nil {
+				return err
+			}
+			set.RateLimit = d.DNS.RateLimit
+		}
+		return tx.SetDNS(r.Context(), set)
+	}, nil); !ok {
 		return
 	}
 	s.cfg.Logger.Info("DNS settings saved", "user", se.user, "enabled", in.Enabled)
-	s.writeDNS(w, r)
-}
-
-func pathID(r *http.Request) (int64, error) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		return 0, bad("%q is not an id", r.PathValue("id"))
-	}
-	return id, nil
+	// The page as it now is.
+	s.dns(w, r, se)
 }
 
 type serverIn struct {
@@ -218,17 +209,14 @@ func (in serverIn) server() (store.Server, int, error) {
 		return x, 0, bad("a DNS server needs at least one upstream")
 	}
 	for i, u := range in.Upstreams {
-		p := strings.ToLower(strings.TrimSpace(u.Proto))
-		if p == "" {
-			p = "udp"
-		}
-		if p != "udp" && p != "tcp" && p != "tls" {
+		up := agentcfg.CleanUpstream(store.Upstream{Proto: u.Proto, Addr: u.Addr, ServerName: u.ServerName})
+		if up.Proto != "udp" && up.Proto != "tcp" && up.Proto != "tls" {
 			return x, 0, bad("upstream %d: proto %q (want udp, tcp or tls)", i+1, u.Proto)
 		}
-		if strings.TrimSpace(u.Addr) == "" {
+		if up.Addr == "" {
 			return x, 0, bad("upstream %d: an address is required", i+1)
 		}
-		x.Upstreams = append(x.Upstreams, store.Upstream{Proto: p, Addr: strings.TrimSpace(u.Addr), ServerName: strings.TrimSpace(u.ServerName)})
+		x.Upstreams = append(x.Upstreams, up)
 	}
 	at := -1
 	if in.Position != nil {
@@ -249,56 +237,26 @@ func (s *Server) saveServer(w http.ResponseWriter, r *http.Request, se *session)
 		return
 	}
 	var id int64
-	_, err := s.change(r.Context(), func(tx *store.Tx) error {
+	if _, ok := s.commit(w, r, func(tx *store.Tx) error {
 		x, at, err := in.server()
 		if err != nil {
 			return err
 		}
-		if r.PathValue("id") == "" {
-			id, err = tx.AddServer(r.Context(), x, at)
-			return err
-		}
-		if id, err = pathID(r); err != nil {
-			return err
-		}
-		return tx.UpdateServer(r.Context(), id, x, at)
-	}, nil)
-	if err != nil {
-		changeError(w, err)
+		id, err = addOrUpdate(r,
+			func() (int64, error) { return tx.AddServer(r.Context(), x, at) },
+			func(id int64) error { return tx.UpdateServer(r.Context(), id, x, at) })
+		return err
+	}, nil); !ok {
 		return
 	}
 	s.cfg.Logger.Info("DNS server saved", "user", se.user, "server", in.Name)
-	s.writeServer(w, r, id)
-}
-
-func (s *Server) writeServer(w http.ResponseWriter, r *http.Request, id int64) {
-	_, d, _, ok := s.load(w, r)
-	if !ok {
-		return
+	if _, d, c, ok := s.load(w, r); ok {
+		writeFound(w, dnsOf(d, c).Servers, func(x serverJSON) bool { return x.ID == id }, "no such DNS server")
 	}
-	for _, x := range d.Servers {
-		if x.ID == id {
-			writeJSON(w, http.StatusOK, serverOf(x))
-			return
-		}
-	}
-	writeError(w, http.StatusNotFound, "no such DNS server")
 }
 
 func (s *Server) deleteServer(w http.ResponseWriter, r *http.Request, se *session) {
-	_, err := s.change(r.Context(), func(tx *store.Tx) error {
-		id, err := pathID(r)
-		if err != nil {
-			return err
-		}
-		return tx.DeleteServer(r.Context(), id)
-	}, nil)
-	if err != nil {
-		changeError(w, err)
-		return
-	}
-	s.cfg.Logger.Info("DNS server removed", "user", se.user, "id", r.PathValue("id"))
-	w.WriteHeader(http.StatusNoContent)
+	s.deleteByID(w, r, se, "DNS server removed", (*store.Tx).DeleteServer)
 }
 
 // saveZone adds a zone (POST) or changes one (PUT): its suffix and mode.
@@ -310,12 +268,9 @@ func (s *Server) saveZone(w http.ResponseWriter, r *http.Request, se *session) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	z := store.Zone{Suffix: agentcfg.Name(in.Suffix), Mode: strings.ToLower(strings.TrimSpace(in.Mode))}
-	if z.Mode == "" {
-		z.Mode = agentcfg.DNSAuthoritative
-	}
+	z := agentcfg.CleanZone(store.Zone{Suffix: in.Suffix, Mode: in.Mode})
 	orig := agentcfg.Name(r.PathValue("suffix"))
-	_, err := s.change(r.Context(), func(tx *store.Tx) error {
+	if _, ok := s.commit(w, r, func(tx *store.Tx) error {
 		switch {
 		case z.Suffix == "":
 			return bad("a zone needs a suffix")
@@ -326,23 +281,13 @@ func (s *Server) saveZone(w http.ResponseWriter, r *http.Request, se *session) {
 			return tx.AddZone(r.Context(), z)
 		}
 		return tx.UpdateZone(r.Context(), orig, z)
-	}, nil, live.Sites)
-	if err != nil {
-		changeError(w, err)
+	}, nil, live.Sites); !ok {
 		return
 	}
 	s.cfg.Logger.Info("zone saved", "user", se.user, "zone", z.Suffix)
-	_, d, c, ok := s.load(w, r)
-	if !ok {
-		return
+	if _, d, c, ok := s.load(w, r); ok {
+		writeFound(w, dnsOf(d, c).Zones, func(j zoneJSON) bool { return j.Suffix == z.Suffix }, "no such zone")
 	}
-	for _, j := range dnsOf(d, c).Zones {
-		if j.Suffix == z.Suffix {
-			writeJSON(w, http.StatusOK, j)
-			return
-		}
-	}
-	writeError(w, http.StatusNotFound, "no such zone")
 }
 
 func zoneNamed(d *store.Data, suffix string) (store.Zone, bool) {
@@ -362,7 +307,7 @@ func (s *Server) deleteZone(w http.ResponseWriter, r *http.Request, se *session)
 		changeError(w, err)
 		return
 	}
-	_, err = s.change(r.Context(), func(tx *store.Tx) error {
+	if _, ok := s.commit(w, r, func(tx *store.Tx) error {
 		d, err := tx.Data(r.Context())
 		if err != nil {
 			return err
@@ -381,9 +326,7 @@ func (s *Server) deleteZone(w http.ResponseWriter, r *http.Request, se *session)
 			return conflicts("zone %s still names sites (%s): remove them first", suffix, strings.Join(sites, ", "))
 		}
 		return tx.DeleteZone(r.Context(), suffix)
-	}, nil, live.Sites)
-	if err != nil {
-		changeError(w, err)
+	}, nil, live.Sites); !ok {
 		return
 	}
 	s.cfg.Logger.Info("zone removed", "user", se.user, "zone", suffix)
@@ -400,53 +343,27 @@ func (s *Server) saveGroup(w http.ResponseWriter, r *http.Request, se *session) 
 	}
 	name := strings.TrimSpace(in.Name)
 	var id int64
-	_, err := s.change(r.Context(), func(tx *store.Tx) error {
+	if _, ok := s.commit(w, r, func(tx *store.Tx) error {
 		if name == "" {
 			return bad("a group needs a name")
 		}
 		var err error
-		if r.PathValue("id") == "" {
-			id, err = tx.AddGroup(r.Context(), name)
-			return err
-		}
-		if id, err = pathID(r); err != nil {
-			return err
-		}
-		return tx.UpdateGroup(r.Context(), id, name)
-	}, nil)
-	if err != nil {
-		changeError(w, err)
+		id, err = addOrUpdate(r,
+			func() (int64, error) { return tx.AddGroup(r.Context(), name) },
+			func(id int64) error { return tx.UpdateGroup(r.Context(), id, name) })
+		return err
+	}, nil); !ok {
 		return
 	}
 	s.cfg.Logger.Info("group saved", "user", se.user, "group", name)
-	_, d, c, ok := s.load(w, r)
-	if !ok {
-		return
+	if _, d, c, ok := s.load(w, r); ok {
+		writeFound(w, dnsOf(d, c).Groups, func(g recordGroupJSON) bool { return g.ID == id }, "no such group")
 	}
-	for _, g := range dnsOf(d, c).Groups {
-		if g.ID == id {
-			writeJSON(w, http.StatusOK, g)
-			return
-		}
-	}
-	writeError(w, http.StatusNotFound, "no such group")
 }
 
 // deleteGroup removes a group and its records.
 func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request, se *session) {
-	_, err := s.change(r.Context(), func(tx *store.Tx) error {
-		id, err := pathID(r)
-		if err != nil {
-			return err
-		}
-		return tx.DeleteGroup(r.Context(), id)
-	}, nil)
-	if err != nil {
-		changeError(w, err)
-		return
-	}
-	s.cfg.Logger.Info("group removed, with its records", "user", se.user, "id", r.PathValue("id"))
-	w.WriteHeader(http.StatusNoContent)
+	s.deleteByID(w, r, se, "group removed, with its records", (*store.Tx).DeleteGroup)
 }
 
 // saveRecord adds a static record to a group (POST) or changes one (PUT,
@@ -466,7 +383,7 @@ func (s *Server) saveRecord(w http.ResponseWriter, r *http.Request, se *session)
 		rec.Value = agentcfg.Name(rec.Value)
 	}
 	var id int64
-	_, err := s.change(r.Context(), func(tx *store.Tx) error {
+	if _, ok := s.commit(w, r, func(tx *store.Tx) error {
 		switch {
 		case rec.Name == "" || rec.Value == "":
 			return bad("a record needs a name and a value")
@@ -486,17 +403,11 @@ func (s *Server) saveRecord(w http.ResponseWriter, r *http.Request, se *session)
 		if !known {
 			return bad("no group %d", rec.GroupID)
 		}
-		if r.PathValue("id") == "" {
-			id, err = tx.AddRecord(r.Context(), rec)
-			return err
-		}
-		if id, err = pathID(r); err != nil {
-			return err
-		}
-		return tx.UpdateRecord(r.Context(), id, rec)
-	}, nil)
-	if err != nil {
-		changeError(w, err)
+		id, err = addOrUpdate(r,
+			func() (int64, error) { return tx.AddRecord(r.Context(), rec) },
+			func(id int64) error { return tx.UpdateRecord(r.Context(), id, rec) })
+		return err
+	}, nil); !ok {
 		return
 	}
 	s.cfg.Logger.Info("record saved", "user", se.user, "record", rec.Name)
@@ -504,19 +415,7 @@ func (s *Server) saveRecord(w http.ResponseWriter, r *http.Request, se *session)
 }
 
 func (s *Server) deleteRecord(w http.ResponseWriter, r *http.Request, se *session) {
-	_, err := s.change(r.Context(), func(tx *store.Tx) error {
-		id, err := pathID(r)
-		if err != nil {
-			return err
-		}
-		return tx.DeleteRecord(r.Context(), id)
-	}, nil)
-	if err != nil {
-		changeError(w, err)
-		return
-	}
-	s.cfg.Logger.Info("record removed", "user", se.user, "id", r.PathValue("id"))
-	w.WriteHeader(http.StatusNoContent)
+	s.deleteByID(w, r, se, "record removed", (*store.Tx).DeleteRecord)
 }
 
 var lookupTypes = map[string]bool{"A": true, "AAAA": true, "CNAME": true, "TXT": true, "MX": true, "NS": true, "SOA": true, "PTR": true, "SRV": true}

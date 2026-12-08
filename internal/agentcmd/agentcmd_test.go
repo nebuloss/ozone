@@ -311,6 +311,44 @@ func TestStatusPlainSite(t *testing.T) {
 	}
 }
 
+// A single-label alias is reported, not checked; a full-name alias gets
+// its DNS lookup and, on an HTTPS site, its certificate checked.
+func TestStatusAliases(t *testing.T) {
+	path, f := setup(t)
+	f.certNames = []string{"vault.patapouf.club", "ozone.patapouf.club", "pdf.patapouf.club", "bentopdf.patapouf.club"}
+	s, err := store.Open(context.Background(), filepath.Join(filepath.Dir(path), "ozone.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.Update(context.Background(), func(tx *store.Tx) error {
+		return tx.AddSite(context.Background(), store.Site{Name: "pdf.patapouf.club", Upstream: "http://10.0.10.30", Certificate: "home",
+			Aliases: []string{"pdf", "bentopdf.patapouf.club", "old.pdf.patapouf.club"}})
+	})
+	s.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(context.Background(), path, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	n, out := status(t, path)
+	for _, want := range []string{
+		"     pdf.patapouf.club: alias http://pdf/ (plain HTTP only)",
+		"ok   bentopdf.patapouf.club: DNS answers 10.0.10.1",
+		"ok   bentopdf.patapouf.club: certificate home valid until 2027-01-26",
+		"ok   old.pdf.patapouf.club: DNS answers 10.0.10.1",
+		"FAIL old.pdf.patapouf.club: certificate doesn't cover it (covers [vault.patapouf.club ozone.patapouf.club pdf.patapouf.club bentopdf.patapouf.club])",
+		"1 problem(s)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if n != 1 || strings.Contains(out, "pdf: DNS") || strings.Contains(out, "pdf: certificate") {
+		t.Errorf("%d problems:\n%s", n, out)
+	}
+}
+
 func TestLogs(t *testing.T) {
 	path, f := setup(t)
 	c, err := agentcfg.Load(path)

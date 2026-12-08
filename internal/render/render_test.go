@@ -25,6 +25,7 @@ import (
 	_ "github.com/nebuloss/ozone/caddy/certwatch"
 	_ "github.com/nebuloss/ozone/caddy/zonedns"
 	"github.com/nebuloss/ozone/internal/agentcfg"
+	"github.com/nebuloss/ozone/internal/store"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files in testdata/")
@@ -192,8 +193,8 @@ func TestCertificatePerSite(t *testing.T) {
 	c := load(t, "srv")
 	c.Certificates = append(c.Certificates, &agentcfg.Certificate{Name: "imported", Cert: "/etc/ssl/imported/fullchain.pem", Key: "/etc/ssl/imported/privkey.pem"})
 	c.Sites = append(c.Sites,
-		&agentcfg.Site{Name: "wiki.patapouf.club", Upstream: "http://10.0.10.20", Certificate: "imported"},
-		&agentcfg.Site{Name: "plain.patapouf.club", Upstream: "http://10.0.10.21", Aliases: []string{"plain"}},
+		&agentcfg.Site{Site: store.Site{Name: "wiki.patapouf.club", Upstream: "http://10.0.10.20", Certificate: "imported"}},
+		&agentcfg.Site{Site: store.Site{Name: "plain.patapouf.club", Upstream: "http://10.0.10.21", Aliases: []string{"plain"}}},
 	)
 	raw, m := renderJSON(t, c)
 	srv := m["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)
@@ -225,10 +226,10 @@ func TestCertificatePerSite(t *testing.T) {
 
 func TestAliases(t *testing.T) {
 	c := load(t, "srv")
-	c.Sites = append(c.Sites, &agentcfg.Site{
+	c.Sites = append(c.Sites, &agentcfg.Site{Site: store.Site{
 		Name: "pdf.patapouf.club", Upstream: "http://10.0.10.30", Certificate: "home",
 		Aliases: []string{"pdf", "bentopdf.patapouf.club"},
-	})
+	}})
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}

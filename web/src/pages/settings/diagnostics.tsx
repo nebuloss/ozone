@@ -1,8 +1,8 @@
 import { useEffect, type ReactNode } from 'react'
-import { api, type Diagnostics } from '../api'
-import { Banner, Card, CardTitle, Chip, PageHeader, Spinner, useLive, useLoad } from '../kit'
-import { TOPICS } from '../live'
-import { ApplySaved } from './overview'
+import { api, type Diagnostics } from '../../api'
+import { ApplySaved } from '../../components/apply-saved'
+import { Banner, Card, CardTitle, Chip, PageHeader, Spinner, fmtBytes, fmtSince, useLive, useLoad } from '../../kit'
+import { TOPICS } from '../../live'
 
 /*
  * Diagnostics, after claudication's: not what the agent serves (every other
@@ -18,19 +18,10 @@ import { ApplySaved } from './overview'
 
 const POLL_MS = 5000
 
-const bytes = (n: number) =>
-  n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GiB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MiB` : `${Math.round(n / 1024)} KiB`
+/** Process memory, in KiB, MiB, GiB. */
+const bytes = (n: number) => fmtBytes(n, true)
 
 const count = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${(n / 1e3).toFixed(1)}k` : n.toLocaleString())
-
-function since(iso: string | undefined): string {
-  if (!iso) return 'never'
-  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000)
-  if (s < 60) return `${Math.floor(s)}s`
-  if (s < 3600) return `${Math.floor(s / 60)}m`
-  if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
-  return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`
-}
 
 function Stat({ label, value, hint }: { label: string; value: ReactNode; hint?: ReactNode }) {
   return (
@@ -127,7 +118,7 @@ export function DiagnosticsPage() {
         )}
         {a ? (
           <Stats>
-            <Stat label="Up for" value={since(a.started)} hint={`since ${new Date(a.started).toLocaleString()}`} />
+            <Stat label="Up for" value={fmtSince(a.started)} hint={`since ${new Date(a.started).toLocaleString()}`} />
             <Stat label="Memory" value={bytes(a.heap_bytes)} hint={`${bytes(a.sys_bytes)} from the system`} />
             <Stat label="Goroutines" value={count(a.goroutines)} hint={`${count(a.gc_runs)} garbage collections`} />
             <Stat label="Go" value={<span className="font-mono text-lg">{a.go_version.replace(/^go/, '')}</span>} />
@@ -173,7 +164,7 @@ export function DiagnosticsPage() {
             <Stats>
               <Stat label="Kept" value={count(a.log.held)} hint={`of ${count(a.log.capacity)}`} />
               <Stat label="Recorded" value={count(a.log.total)} hint="since the agent started" />
-              <Stat label="Goes back" value={a.log.oldest ? since(a.log.oldest) : '–'} hint={a.log.oldest ? new Date(a.log.oldest).toLocaleString() : 'nothing yet'} />
+              <Stat label="Goes back" value={a.log.oldest ? fmtSince(a.log.oldest) : '–'} hint={a.log.oldest ? new Date(a.log.oldest).toLocaleString() : 'nothing yet'} />
               <Stat label="Full" value={`${Math.round((a.log.held / Math.max(1, a.log.capacity)) * 100)}%`} hint={a.log.held >= a.log.capacity ? 'the oldest go first' : undefined} />
             </Stats>
           </div>
@@ -186,7 +177,7 @@ export function DiagnosticsPage() {
         </CardTitle>
         {c.error && <Banner tone="error" className="mb-4">{c.error}</Banner>}
         <Stats>
-          <Stat label="Last run" value={c.at ? `${since(c.at)} ago` : c.running ? 'running' : 'never'} hint={c.at ? new Date(c.at).toLocaleTimeString() : undefined} />
+          <Stat label="Last run" value={c.at ? `${fmtSince(c.at)} ago` : c.running ? 'running' : 'never'} hint={c.at ? new Date(c.at).toLocaleTimeString() : undefined} />
           <Stat label="Took" value={`${(c.took_ms / 1000).toFixed(1)} s`} hint={c.took_ms > 5000 ? 'a server or upstream is slow to answer' : undefined} />
           <Stat label="Passing" value={count(c.ok)} />
           <Stat label="Failing" value={<span className={c.failing > 0 ? 'text-error' : ''}>{count(c.failing)}</span>} hint={c.failing > 0 ? 'in the notifications' : undefined} />
@@ -197,7 +188,7 @@ export function DiagnosticsPage() {
         <CardTitle description="This web UI's own process, and how changes reach the open tabs.">Web UI</CardTitle>
         <div className="grid gap-5">
           <Stats>
-            <Stat label="Up for" value={since(data.ui.started)} />
+            <Stat label="Up for" value={fmtSince(data.ui.started)} />
             <Stat label="Memory" value={bytes(data.ui.heap_bytes)} hint={`${bytes(data.ui.sys_bytes)} from the system`} />
             <Stat label="Sessions" value={count(data.sessions)} hint="signed in" />
             <Stat label="Live tabs" value={count(data.live.streams)} hint={live ? 'this one included' : 'this one is not connected'} />

@@ -1,6 +1,5 @@
-import { type ReactNode } from 'react'
 import { api, type Cert, type Site } from '../api'
-import { Banner, Card, CardTitle, Chip, Empty, List, ListRow, PageHeader, SectionTitle, Spinner, useLoad } from '../kit'
+import { Banner, Card, CardTitle, Chip, Empty, Fact, Facts, List, ListRow, PageHeader, SectionTitle, Spinner, useLoad } from '../kit'
 import { READS } from '../live'
 import { siteHref } from '../router'
 import { Expiry, Files } from './certificates'
@@ -9,16 +8,6 @@ import { Expiry, Files } from './certificates'
  * The overview of one certificate: what it holds, its files, and the
  * sites that use it. Read-only: config.yaml names it.
  */
-
-/** A label and its value, one line of a definition list. */
-function Row({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="grid gap-x-6 gap-y-0.5 border-outline-variant py-2.5 sm:grid-cols-[14rem_1fr] [&+&]:border-t">
-      <dt className="text-sm text-on-surface-variant">{label}</dt>
-      <dd className="m-0 min-w-0 break-words">{children}</dd>
-    </div>
-  )
-}
 
 export function CertOverview({ name }: { name: string }) {
   const cert = useLoad<Cert>(() => api.certificate(name), [name], READS.certificates)
@@ -39,8 +28,8 @@ export function CertOverview({ name }: { name: string }) {
           {c.error ? (
             <Banner tone="error">{c.error}</Banner>
           ) : (
-            <dl className="m-0">
-              <Row label="Names">
+            <Facts labelWidth="14rem">
+              <Fact label="Names">
                 <span className="flex flex-wrap gap-1.5">
                   {c.names.map((n) => (
                     <Chip key={n} tone="accent" mono>
@@ -48,12 +37,12 @@ export function CertOverview({ name }: { name: string }) {
                     </Chip>
                   ))}
                 </span>
-              </Row>
-              <Row label="Valid until">
+              </Fact>
+              <Fact label="Valid until">
                 <Expiry c={c} />
-              </Row>
-              <Row label="Issued by">{c.issuer || 'unknown'}</Row>
-            </dl>
+              </Fact>
+              <Fact label="Issued by">{c.issuer || 'unknown'}</Fact>
+            </Facts>
           )}
         </Card>
         <Card>

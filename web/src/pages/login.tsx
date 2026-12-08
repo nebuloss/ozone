@@ -1,13 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, ApiError, type AgentRef, type Session, type SignedOut } from '../api'
 import { GitHubLink, Icon, Mark } from '../icons'
-import { Banner, Field, FilledButton } from '../kit'
+import { Banner, Field, FilledButton, useAction } from '../kit'
 import ThemeToggle from '../theme-toggle'
 
 export function Login({ onLogin }: { onLogin: (s: Session) => void }) {
   const [password, setPassword] = useState('')
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
+  const { run, busy, error } = useAction()
   const [agent, setAgent] = useState<AgentRef | null>(null)
   const [version, setVersion] = useState('')
   // No account yet: it is set on the agent, never from a browser.
@@ -28,16 +27,7 @@ export function Login({ onLogin }: { onLogin: (s: Session) => void }) {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
-    setBusy(true)
-    setError('')
-    try {
-      onLogin(await api.login(password))
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-      setPassword('')
-    } finally {
-      setBusy(false)
-    }
+    if (!(await run(async () => onLogin(await api.login(password))))) setPassword('')
   }
 
   return (

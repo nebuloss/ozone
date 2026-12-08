@@ -157,7 +157,7 @@ func TestValidationErrors(t *testing.T) {
 		{"bad dns mode", "srv", func(c *Config) { c.Zones[0].DNS = "open" }, `mode "open"`},
 		{"site outside the zones", "dev", func(c *Config) { c.Sites[0].Name = "vault.patapouf.club" }, "not under any of this agent's zones"},
 		{"duplicate site", "srv", func(c *Config) {
-			c.Sites = append(c.Sites, &Site{Name: "VAULT.patapouf.club", Upstream: "http://10.0.10.8"})
+			c.Sites = append(c.Sites, &Site{Site: store.Site{Name: "VAULT.patapouf.club", Upstream: "http://10.0.10.8"}})
 		}, "site vault.patapouf.club: listed twice"},
 		{"wildcard site", "srv", func(c *Config) { c.Sites[0].Name = "*.patapouf.club" }, "is not a host name"},
 		{"alias outside the zones", "srv", func(c *Config) { c.Sites[0].Aliases = []string{"vault.example.com"} }, "alias vault.example.com is not under any of this agent's zones"},
@@ -166,10 +166,10 @@ func TestValidationErrors(t *testing.T) {
 		{"alias listed twice", "srv", func(c *Config) { c.Sites[0].Aliases = []string{"v", "V"} }, "alias v listed twice"},
 		{"alias of two sites", "srv", func(c *Config) {
 			c.Sites[0].Aliases = []string{"v"}
-			c.Sites = append(c.Sites, &Site{Name: "v2.patapouf.club", Upstream: "http://10.0.10.8", Aliases: []string{"v"}})
+			c.Sites = append(c.Sites, &Site{Site: store.Site{Name: "v2.patapouf.club", Upstream: "http://10.0.10.8", Aliases: []string{"v"}}})
 		}, "alias v is site "},
 		{"alias is a site", "srv", func(c *Config) {
-			c.Sites = append(c.Sites, &Site{Name: "v2.patapouf.club", Upstream: "http://10.0.10.8", Aliases: []string{c.Sites[0].Name}})
+			c.Sites = append(c.Sites, &Site{Site: store.Site{Name: "v2.patapouf.club", Upstream: "http://10.0.10.8", Aliases: []string{c.Sites[0].Name}}})
 		}, "is the name of site"},
 		{"record on an alias", "srv", func(c *Config) {
 			c.Sites[0].Aliases = []string{"old.patapouf.club"}

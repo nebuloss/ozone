@@ -5,16 +5,9 @@ import { GitHubLink, Mark } from './icons'
 import { Spinner, TextButton, forgetReads } from './kit'
 import { Breadcrumbs, NavRail } from './nav'
 import { NoticeBell } from './notices'
-import { ConfigurationPage, GeneralPage } from './pages/config'
-import { Logs } from './pages/logs'
-import { Certificates } from './pages/certificates'
-import { DNSPage, DNSSettingsPage, GroupPage, ServerPage, SitesDNSPage } from './pages/dns'
 import { Login } from './pages/login'
-import { CertOverview } from './pages/item'
-import { Overview } from './pages/overview'
-import { DiagnosticsPage } from './pages/diagnostics'
-import { SitePage, Sites } from './pages/sites'
-import { navLevel, reloadOnNextNavigation, tabOf, trailOf } from './route'
+import { navLevel, reloadOnNextNavigation, trailOf } from './route'
+import { routeOf } from './routes'
 import { noteServedBuild, nothingToLose, useStale } from './update'
 import { useLocation } from './router'
 import ThemeToggle from './theme-toggle'
@@ -103,19 +96,10 @@ function UpdateBanner() {
 
 function Shell({ session, onSignedOut }: { session: Session; onSignedOut: () => void }) {
   const { path, parts } = useLocation()
-  const tab = tabOf(path)
-  const [, item = '', page = ''] = parts
+  const { route, name } = routeOf(parts)
   // Pages that fit the window: the page doesn't scroll, their list fills
   // what is left and scrolls within.
-  const fit =
-    tab === 'overview' ||
-    tab === 'logs' ||
-    (tab === 'sites' && (item === '' || page === 'logs')) ||
-    (tab === 'certificates' && item === '') ||
-    (tab === 'dns' && !(item === 'servers' && page !== '') && !(item === 'groups' && page === 'new')) ||
-    (tab === 'settings' && item === 'configuration')
-  // Every screen reads afresh when it mounts, so a change needs no relay.
-  const changed = useCallback(() => {}, [])
+  const fit = route.fit === true
 
   useEffect(() => {
     document.title = `ozone / ${session.agent?.name ?? 'agent'}`
@@ -167,39 +151,7 @@ function Shell({ session, onSignedOut }: { session: Session; onSignedOut: () => 
           <NavRail level={navLevel(path)} row />
         </div>
         <main key={path} className={`min-w-0 flex-1 pt-6 md:pt-0 ${fit ? 'flex min-h-0 flex-col overflow-y-auto pb-6' : 'pb-16'}`}>
-          {tab === 'overview' && <Overview onChange={changed} />}
-          {tab === 'sites' &&
-            (item === '' ? (
-              <Sites filter="all" onChange={changed} />
-            ) : item === 'new' ? (
-              <SitePage onChange={changed} />
-            ) : page === 'logs' ? (
-              <Logs key={item} host={item} />
-            ) : (
-              <SitePage key={item} name={item} onChange={changed} />
-            ))}
-          {tab === 'certificates' && (item === '' ? <Certificates /> : <CertOverview key={item} name={item} />)}
-          {tab === 'dns' &&
-            (item === 'servers' && page !== '' ? (
-              <ServerPage key={page} name={page} />
-            ) : item === 'sites' ? (
-              <SitesDNSPage />
-            ) : item === 'groups' && page !== '' ? (
-              <GroupPage key={page} name={page} />
-            ) : (
-              <DNSPage />
-            ))}
-          {tab === 'logs' && <Logs />}
-          {tab === 'settings' &&
-            (item === 'dns' ? (
-              <DNSSettingsPage />
-            ) : item === 'configuration' ? (
-              <ConfigurationPage />
-            ) : item === 'diagnostics' ? (
-              <DiagnosticsPage />
-            ) : (
-              <GeneralPage session={session} />
-            ))}
+          {route.render({ name, session })}
         </main>
       </div>
     </div>

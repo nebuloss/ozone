@@ -1,9 +1,10 @@
-import { useState, type ReactNode } from 'react'
+import { type ReactNode } from 'react'
 import { api, type Group, type Overview as OverviewData } from '../api'
+import { ApplySaved } from '../components/apply-saved'
 import { Icon, type IconName } from '../icons'
-import { Banner, Card, CardTitle, FilledButton, PageHeader, SectionTitle, Spinner, useLoad, useSnack, fmtDay } from '../kit'
+import { Avatar, Banner, Card, CardTitle, PageHeader, SectionTitle, Spinner, fmtDay, plural, useLoad } from '../kit'
 import { READS } from '../live'
-import { RecentRequests } from './logs'
+import { RecentRequests } from './logs/table'
 import { dnsHref } from '../route'
 import { Link, siteHref } from '../router'
 
@@ -56,18 +57,14 @@ function groupHref(g: Group) {
   return undefined
 }
 
-export function GroupCard({ g, link = true }: { g: Group; link?: boolean }) {
+function GroupCard({ g }: { g: Group }) {
   const bad = g.state === 'fail'
   const href = groupHref(g)
   return (
     <Card className={bad ? 'shadow-[inset_0_0_0_1px_var(--color-error)]' : ''}>
       <CardTitle
-        icon={
-          <span className={`flex size-10 items-center justify-center rounded-full ${bad ? 'bg-error-container text-on-error-container' : 'bg-success-container text-on-success-container'}`}>
-            <Icon name={bad ? 'fail' : 'ok'} />
-          </span>
-        }
-        aside={href && link ? <Link to={href} className="text-sm">Open</Link> : undefined}
+        icon={<Avatar icon={bad ? 'fail' : 'ok'} tone={bad ? 'bad' : 'ok'} />}
+        aside={href ? <Link to={href} className="text-sm">Open</Link> : undefined}
       >
         <span className="block truncate" title={g.subject}>
           {g.subject}
@@ -90,37 +87,7 @@ function useOverview() {
   return useLoad<OverviewData>(() => api.overview(), [], READS.overview)
 }
 
-/**
- * Saving applies at once, so this is for one case only: the agent runs
- * something other than what is saved (it restarted with an older
- * configuration, or Caddy was changed by hand). Shown only then.
- */
-export function ApplySaved({ onDone }: { onDone?: () => void }) {
-  const snack = useSnack()
-  const [busy, setBusy] = useState(false)
-  return (
-    <FilledButton
-      icon="forward"
-      disabled={busy}
-      onClick={async () => {
-        setBusy(true)
-        try {
-          await api.apply()
-          snack('The saved configuration is applied.')
-          onDone?.()
-        } catch (e) {
-          snack(e instanceof Error ? e.message : String(e), 'error')
-        } finally {
-          setBusy(false)
-        }
-      }}
-    >
-      {busy ? 'Applying…' : 'Apply the saved configuration'}
-    </FilledButton>
-  )
-}
-
-export function Overview({ onChange }: { onChange: () => void }) {
+export function Overview() {
   const { data, error, loading } = useOverview()
   const problems = data?.groups.filter((g) => g.state === 'fail') ?? []
   const drifted = problems.some((g) => g.kind === 'agent' && g.checks.some((c) => c.state === 'fail' && c.detail.includes("isn't applied")))
@@ -133,7 +100,7 @@ export function Overview({ onChange }: { onChange: () => void }) {
             <span className="min-w-0 flex-1">
               The agent runs a different configuration from the one saved here: it restarted with an older one, or was changed by hand.
             </span>
-            <ApplySaved onDone={onChange} />
+            <ApplySaved />
           </div>
         </Banner>
       )}
@@ -146,7 +113,7 @@ export function Overview({ onChange }: { onChange: () => void }) {
             {data.problems === 0 ? (
               <Tile icon="ok" label="Health" value="All good" sub="Every check passes." tone="ok" />
             ) : (
-              <Tile icon="fail" label="Health" value={`${data.problems} problem${data.problems === 1 ? '' : 's'}`} sub="Listed below." tone="bad" />
+              <Tile icon="fail" label="Health" value={plural(data.problems, 'problem')} sub="Listed below." tone="bad" />
             )}
             <Tile icon="globe" label="Sites" value={data.sites} sub={`${data.https} over HTTPS`} to="/sites" />
             {data.next_expiry ? (
@@ -165,8 +132,8 @@ export function Overview({ onChange }: { onChange: () => void }) {
               <Tile
                 icon="dns"
                 label="DNS"
-                value={`${data.dns.listen.length} address${data.dns.listen.length === 1 ? '' : 'es'}`}
-                sub={`${data.dns.listen.join(', ')} · ${data.dns.forwarders} server${data.dns.forwarders === 1 ? '' : 's'}`}
+                value={plural(data.dns.listen.length, 'address', 'addresses')}
+                sub={`${data.dns.listen.join(', ')} · ${plural(data.dns.forwarders, 'server')}`}
                 to="/dns"
               />
             ) : (
@@ -195,4 +162,3 @@ export function Overview({ onChange }: { onChange: () => void }) {
     </>
   )
 }
-

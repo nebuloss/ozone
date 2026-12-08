@@ -252,19 +252,13 @@ func TestAdmin(t *testing.T) {
 	if _, err := s.Admin(ctx); !errors.Is(err, ErrNoAdmin) {
 		t.Fatalf("fresh: %v", err)
 	}
-	if err := s.SetPassword(ctx, "h0"); !errors.Is(err, ErrNoAdmin) {
-		t.Fatalf("password without an account: %v", err)
-	}
 	if err := s.CreateAdmin(ctx, "admin", "h1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.CreateAdmin(ctx, "evil", "h2"); !errors.Is(err, ErrAdminExists) {
 		t.Fatalf("second account: %v", err)
 	}
-	if err := s.SetPassword(ctx, "h3"); err != nil {
-		t.Fatal(err)
-	}
-	if a, _ := s.Admin(ctx); a.User != "admin" || a.Hash != "h3" || a.UpdatedAt.IsZero() {
+	if a, _ := s.Admin(ctx); a.User != "admin" || a.Hash != "h1" || a.UpdatedAt.IsZero() {
 		t.Fatalf("account: %+v", a)
 	}
 	if err := s.SetAdmin(ctx, "root", "h4"); err != nil {

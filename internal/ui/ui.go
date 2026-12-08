@@ -29,6 +29,8 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -251,6 +253,16 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, apiError{Error: msg})
 }
 
+// writeFound answers the first of items match accepts, or 404 with
+// missing.
+func writeFound[T any](w http.ResponseWriter, items []T, match func(T) bool, missing string) {
+	if i := slices.IndexFunc(items, match); i >= 0 {
+		writeJSON(w, http.StatusOK, items[i])
+		return
+	}
+	writeError(w, http.StatusNotFound, missing)
+}
+
 // readJSON decodes a body strictly. Requiring the JSON content type is a
 // second guard against cross-site requests: a form can't send it.
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -412,6 +424,55 @@ func changeError(w http.ResponseWriter, err error) {
 	default:
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 	}
+}
+
+// commit is change for a handler: it answers a refused change itself
+// (changeError), and ok says whether the handler goes on.
+func (s *Server) commit(w http.ResponseWriter, r *http.Request, edit func(tx *store.Tx) error, check func(c *agentcfg.Config) error, topics ...live.Topic) (*agentcfg.Config, bool) {
+	c, err := s.change(r.Context(), edit, check, topics...)
+	if err != nil {
+		changeError(w, err)
+		return nil, false
+	}
+	return c, true
+}
+
+// pathID is the id in the request's path.
+func pathID(r *http.Request) (int64, error) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, bad("%q is not an id", r.PathValue("id"))
+	}
+	return id, nil
+}
+
+// addOrUpdate adds an item (POST, no id in the path) or updates the one
+// the path's id names (PUT), and returns its id.
+func addOrUpdate(r *http.Request, add func() (int64, error), update func(id int64) error) (int64, error) {
+	if r.PathValue("id") == "" {
+		return add()
+	}
+	id, err := pathID(r)
+	if err != nil {
+		return 0, err
+	}
+	return id, update(id)
+}
+
+// deleteByID removes the item the path's id names with del (a DNS
+// server, a group, a record), logs msg and answers 204.
+func (s *Server) deleteByID(w http.ResponseWriter, r *http.Request, se *session, msg string, del func(tx *store.Tx, ctx context.Context, id int64) error) {
+	if _, ok := s.commit(w, r, func(tx *store.Tx) error {
+		id, err := pathID(r)
+		if err != nil {
+			return err
+		}
+		return del(tx, r.Context(), id)
+	}, nil); !ok {
+		return
+	}
+	s.cfg.Logger.Info(msg, "user", se.user, "id", r.PathValue("id"))
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) apply(w http.ResponseWriter, r *http.Request, se *session) {

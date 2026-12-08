@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { api, type Cert } from '../api'
 import { Icon } from '../icons'
-import { Banner, Chip, Empty, List, Scroll, ListRow, PageHeader, SearchField, Spinner, fmtDay, useLoad } from '../kit'
+import { Banner, Chip, Empty, List, Scroll, ListRow, PageHeader, SearchField, Spinner, fmtDay, plural, useLoad } from '../kit'
 import { READS } from '../live'
 import { certHref } from '../router'
 
@@ -91,7 +91,7 @@ export function Certificates() {
                             {c.days_left} days · until {fmtDay(c.not_after)}
                           </Chip>
                         ))}
-                      <Chip icon="globe">{c.used_by.length === 0 ? 'no site' : `${c.used_by.length} site${c.used_by.length === 1 ? '' : 's'}`}</Chip>
+                      <Chip icon="globe">{c.used_by.length === 0 ? 'no site' : plural(c.used_by.length, 'site')}</Chip>
                     </>
                   }
                 />

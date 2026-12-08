@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -284,8 +285,8 @@ func (f *fixture) appliedCount() int {
 	return len(f.applied)
 }
 
-func newSite(name, upstream, cert string) siteIn {
-	return siteIn{Name: name, Upstream: upstream, Certificate: cert}
+func newSite(name, upstream, cert string) store.Site {
+	return store.Site{Name: name, Upstream: upstream, Certificate: cert}
 }
 
 func TestLoginRequired(t *testing.T) {
@@ -492,6 +493,64 @@ func TestCertificateMustCoverSite(t *testing.T) {
 	}
 }
 
+func TestSiteAliases(t *testing.T) {
+	f := newFixture(t)
+	f.login()
+	in := newSite("wiki.dev.example.org", "http://10.0.50.7:3000", "dev")
+	in.Aliases = []string{" Wiki ", "", "Docs.Dev.Example.Org."}
+	var saved siteJSON
+	if code, body := f.do("POST", "/api/sites", in, &saved); code != http.StatusOK {
+		t.Fatalf("save: %d %s", code, body)
+	}
+	want := []string{"wiki", "docs.dev.example.org"}
+	if !reflect.DeepEqual(saved.Aliases, want) || saved.Problem != "" {
+		t.Fatalf("saved: %+v", saved)
+	}
+	if s := f.lastApplied().Site("wiki.dev.example.org"); s == nil || !reflect.DeepEqual(s.Aliases, want) {
+		t.Fatalf("applied: %+v", s)
+	}
+	if d := f.data(); !reflect.DeepEqual(d.Sites[len(d.Sites)-1].Aliases, want) {
+		t.Fatalf("database: %+v", d.Sites)
+	}
+	// Without aliases the list is [], not null.
+	if _, body := f.do("GET", "/api/sites/first.dev.example.org", nil, nil); !strings.Contains(body, `"aliases":[]`) || !strings.Contains(body, `"redirects":[]`) {
+		t.Fatalf("no aliases: %s", body)
+	}
+}
+
+// A full-name alias of an HTTPS site must be covered by its certificate;
+// a single label needn't be (it is served over plain HTTP only).
+func TestCertificateMustCoverAlias(t *testing.T) {
+	f := newFixture(t)
+	f.login()
+	before := f.data()
+	in := newSite("app.dev.example.org", "http://10.0.50.7:3000", "dev")
+	in.Aliases = []string{"app", "old.app.dev.example.org"}
+	code, body := f.do("POST", "/api/sites", in, nil)
+	if code != http.StatusUnprocessableEntity || !strings.Contains(body, "not the alias old.app.dev.example.org") {
+		t.Fatalf("want a refusal: %d %s", code, body)
+	}
+	if !agentcfg.SameData(before, f.data()) {
+		t.Fatal("the database changed by a refused site")
+	}
+	// Written past the UI, the sites list says what is wrong.
+	ctx := context.Background()
+	if err := f.db.Update(ctx, func(tx *store.Tx) error { return tx.AddSite(ctx, agentcfg.CleanSite(in)) }); err != nil {
+		t.Fatal(err)
+	}
+	var list sitesList
+	f.do("GET", "/api/sites", nil, &list)
+	var problem string
+	for _, x := range list.Sites {
+		if x.Name == "app.dev.example.org" {
+			problem = x.Problem
+		}
+	}
+	if problem != "the certificate doesn't cover the alias old.app.dev.example.org" {
+		t.Fatalf("problem: %q", problem)
+	}
+}
+
 func TestCertificatesReadOnly(t *testing.T) {
 	f := newFixture(t)
 	f.login()
@@ -673,6 +732,10 @@ func TestDNSServers(t *testing.T) {
 	}, &s)
 	if code != http.StatusOK || s.ID == 0 || s.Position != 1 || s.Upstreams[0].Proto != "tls" || len(s.Names) != 0 {
 		t.Fatalf("add: %d %s", code, body)
+	}
+	// The API's own spelling (decoding above ignores case), lists never null.
+	if !strings.Contains(body, `"name":"Cloudflare"`) || !strings.Contains(body, `"server_name":"cloudflare-dns.com"`) || !strings.Contains(body, `"names":[]`) {
+		t.Fatalf("add: the answer isn't a serverJSON: %s", body)
 	}
 	code, body = f.do("POST", "/api/dns/servers", map[string]any{
 		"name": "Office", "position": 0,

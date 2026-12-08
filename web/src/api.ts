@@ -260,11 +260,11 @@ export const api = {
   login: (password: string) => request<Session>('POST', '/api/login', { password }, true),
   logout: () => request<void>('POST', '/api/logout'),
 
-  /** The agent's last checks, at once; fresh waits for a new run. */
+  /** How the agent's machinery, the checks and this UI are doing, now. */
   diagnostics: () => request<Diagnostics>('GET', '/api/diagnostics'),
   notices: () => request<{ notices: Notice[] }>('GET', '/api/notices').then((r) => r.notices),
   markNotices: (ids: string[]) => request<void>('POST', '/api/notices/read', { ids }),
-  overview: (fresh = false) => request<Overview>('GET', '/api/overview' + (fresh ? '?fresh=1' : '')),
+  overview: () => request<Overview>('GET', '/api/overview'),
   apply: () => request<void>('POST', '/api/apply'),
 
   sites: () => request<{ zones: string[]; sites: Site[] }>('GET', '/api/sites'),
@@ -284,12 +284,9 @@ export const api = {
   createServer: (x: ServerInput) => request<DNSServer>('POST', '/api/dns/servers', x),
   updateServer: (id: number, x: ServerInput) => request<DNSServer>('PUT', `/api/dns/servers/${id}`, x),
   deleteServer: (id: number) => request<void>('DELETE', `/api/dns/servers/${id}`),
-  createZone: (suffix: string, mode: ZoneMode) => request<void>('POST', '/api/dns/zones', { suffix, mode }),
   createGroup: (name: string) => request<RecordGroup>('POST', '/api/dns/groups', { name }),
   updateGroup: (id: number, name: string) => request<RecordGroup>('PUT', `/api/dns/groups/${id}`, { name }),
   deleteGroup: (id: number) => request<void>('DELETE', `/api/dns/groups/${id}`),
-  updateZone: (suffix: string, next: { suffix: string; mode: ZoneMode }) => request<void>('PUT', `/api/dns/zones/${enc(suffix)}`, next),
-  deleteZone: (suffix: string) => request<void>('DELETE', `/api/dns/zones/${enc(suffix)}`),
   createRecord: (r: RecordInput) => request<DNSRecord>('POST', '/api/dns/records', r),
   updateRecord: (id: number, r: RecordInput) => request<DNSRecord>('PUT', `/api/dns/records/${id}`, r),
   deleteRecord: (id: number) => request<void>('DELETE', `/api/dns/records/${id}`),

@@ -121,12 +121,7 @@ func httpApp(c *agentcfg.Config, certs []*agentcfg.Certificate, sites []*agentcf
 		if len(s.Aliases) > 0 {
 			to := scheme + "://" + s.Name + "{http.request.uri}"
 			httpRoutes = append(httpRoutes, redirect(s.Aliases, to))
-			var full []string
-			for _, a := range s.Aliases {
-				if strings.Contains(a, ".") {
-					full = append(full, a)
-				}
-			}
+			full := s.FullAliases()
 			if s.HTTPS() && len(full) > 0 {
 				httpsRoutes = append(httpsRoutes, redirect(full, to))
 				bySNI[s.Certificate] = append(bySNI[s.Certificate], full...)

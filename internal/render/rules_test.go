@@ -49,10 +49,10 @@ func TestSiteRules(t *testing.T) {
 		fmt.Fprintf(w, "upstream %s %d", r.URL.Path, n)
 	}))
 	defer up.Close()
-	base := serveSite(t, &agentcfg.Site{
+	base := serveSite(t, &agentcfg.Site{Site: store.Site{
 		Name: "a.example.org", Upstream: up.URL, BlockExploits: true, MaxBodyMB: 1,
 		Redirects: []store.Redirect{{Path: "/", To: "/mcp", Code: 301}, {Path: "/old", To: "https://example.com/new"}},
-	})
+	}})
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	do := func(method, path, ua string, body io.Reader) (int, string, string) {
 		t.Helper()
@@ -122,7 +122,7 @@ func TestWebsocketFallback(t *testing.T) {
 		http.Error(w, "sing-box: bad path", http.StatusBadRequest)
 	}))
 	defer tunnel.Close()
-	base := serveSite(t, &agentcfg.Site{Name: "cdn.example.org", Upstream: page.URL, WebsocketUpstream: tunnel.URL, WebsocketFallback: true})
+	base := serveSite(t, &agentcfg.Site{Site: store.Site{Name: "cdn.example.org", Upstream: page.URL, WebsocketUpstream: tunnel.URL, WebsocketFallback: true}})
 	upgrade := func(path string) (int, string) {
 		t.Helper()
 		req, _ := http.NewRequest("GET", base+path, nil)

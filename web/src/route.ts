@@ -14,7 +14,7 @@
  *   /dns                                servers, record groups, the sites' names
  *   /dns/servers/<name>, /dns/servers/new  one DNS server
  *   /dns/sites                          the built-in internal DNS: one name per site
- *   /dns/groups/<name>, /dns/groups/new    one group of static records
+ *   /dns/groups/<name>                  one group of static records
  *   /logs                               requests and queries, live
  *   /settings                           the agent's own settings: General
  *                                       (who it is, the PROXY protocol sources)
@@ -77,14 +77,13 @@ type ItemTab = 'sites' | 'certificates'
 
 /** What DNS lists, each with its own pages under /dns/<kind>/<id>. */
 export type DNSKind = 'servers' | 'groups'
-const DNS_KINDS: Record<DNSKind, { one: string }> = { servers: { one: 'server' }, groups: { one: 'record group' } }
 const isDNSKind = (x: string | undefined): x is DNSKind => x === 'servers' || x === 'groups'
 
 /** The DNS page searching for a name, in one part of the DNS (internal, external, server:<id>). */
 export const dnsSearchHref = (q: string, scope?: string) =>
   '/dns?' + new URLSearchParams(scope ? { q, in: scope } : { q }).toString()
 
-/** Where a DNS server's or zone's page lives. */
+/** Where a DNS server's or a record group's page lives. */
 export const dnsHref = (kind: DNSKind, id: string) => pathOf('dns', kind, id)
 
 /** The items' pages, by the screen they are under. */
@@ -245,7 +244,8 @@ export function trailOf(pathname: string): NavLink[] {
   }
   if (top === 'dns' && isDNSKind(id) && page !== undefined) {
     const href = pathOf(top, id, page)
-    if (page === 'new') out.push({ href, label: `New ${DNS_KINDS[id].one}` })
+    // A record group is created at once, from its name: only a server has a page to fill in first.
+    if (id === 'servers' && page === 'new') out.push({ href, label: 'New server' })
     else out.push({ href, label: page, siblings: { kind: id } })
     return out
   }
