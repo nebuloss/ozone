@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { liveStream } from './live'
 import { api, setCSRF, setUnauthorizedHandler, type Session } from './api'
 import { GitHubLink, Mark } from './icons'
-import { Spinner, TextButton, forgetReads, useLive, useLiveSwitch } from './kit'
+import { Spinner, TextButton, forgetReads } from './kit'
 import { Breadcrumbs, NavRail } from './nav'
 import { NoticeBell } from './notices'
 import { ConfigurationPage, GeneralPage } from './pages/config'
@@ -101,35 +101,6 @@ function UpdateBanner() {
   )
 }
 
-/**
- * The Live switch, after claudication's: on, every page keeps itself up to
- * date (the log at most every 10 s); off, nothing reads by itself, for a tab
- * left open on a spare screen. Remembered, and the same in every tab.
- */
-function LiveToggle() {
-  const [on, setOn] = useLiveSwitch()
-  const connected = useLive()
-  const title = !on
-    ? 'Pages update only when opened. Click to keep them up to date.'
-    : connected
-      ? 'Pages keep themselves up to date. Click to stop.'
-      : 'Not connected to the agent: pages read again every 30 seconds. Click to stop.'
-  return (
-    <button
-      type="button"
-      onClick={() => setOn(!on)}
-      aria-pressed={on}
-      title={title}
-      className={`state-layer inline-flex h-10 items-center gap-2 rounded-[var(--radius-md3-full)] border border-outline px-3 text-sm font-medium ${
-        on ? 'text-primary' : 'text-on-surface-variant'
-      }`}
-    >
-      <span className={`size-1.5 shrink-0 rounded-full ${!on ? 'bg-on-surface-variant/50' : connected ? 'bg-primary' : 'bg-error'}`} aria-hidden />
-      Live
-    </button>
-  )
-}
-
 function Shell({ session, onSignedOut }: { session: Session; onSignedOut: () => void }) {
   const { path, parts } = useLocation()
   const tab = tabOf(path)
@@ -164,7 +135,6 @@ function Shell({ session, onSignedOut }: { session: Session; onSignedOut: () => 
             </h1>
           </div>
           <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 whitespace-nowrap">
-            <LiveToggle />
             <GitHubLink />
             <NoticeBell />
             <ThemeToggle />

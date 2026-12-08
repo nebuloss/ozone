@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, type LogEntry } from '../api'
 import { Icon } from '../icons'
-import { Banner, Chip, Dialog, Empty, PageHeader, SearchField, SectionTitle, Segmented, Spinner, TextButton, TonalButton, useLive, useLiveSwitch, useOnChange } from '../kit'
+import { Banner, Chip, Dialog, Empty, PageHeader, SearchField, SectionTitle, Segmented, Spinner, TextButton, TonalButton, useLive, useOnChange } from '../kit'
 import { READS } from '../live'
 import { Link, siteHref } from '../router'
 
@@ -134,7 +134,6 @@ export function Logs({ host }: { host?: string }) {
   const [q, setQ] = useState('')
   const [open, setOpen] = useState<LogEntry | null>(null)
   const live = useLive()
-  const [on] = useLiveSwitch()
 
   const pause = (p: boolean) => {
     setPaused(p)
@@ -178,7 +177,7 @@ export function Logs({ host }: { host?: string }) {
         }
         actions={
           <>
-            <Freshness updatedAt={updatedAt} refreshing={refreshing} note={paused ? 'paused' : !on ? 'Live is off' : live ? '' : 'reconnecting'} />
+            <Freshness updatedAt={updatedAt} refreshing={refreshing} note={paused ? 'paused' : live ? '' : 'reconnecting'} />
             <TextButton icon="refresh" onClick={() => void refresh()} disabled={refreshing || rows === null}>
               Refresh
             </TextButton>

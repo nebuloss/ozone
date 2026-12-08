@@ -41,18 +41,6 @@ const RETRY_MS = 5000
  */
 const PACE_MS: Partial<Record<Topic, number>> = { logs: 10_000 }
 
-const LIVE_KEY = 'ozone.live'
-const LIVE_EVENT = 'ozone:live'
-
-/** The Live switch, on unless turned off; one setting for every tab. */
-function readEnabled() {
-  try {
-    return window.localStorage.getItem(LIVE_KEY) !== 'off'
-  } catch {
-    return true
-  }
-}
-
 class LiveStream {
   private listeners = new Set<Listener>()
   private source: EventSource | null = null
@@ -64,40 +52,14 @@ class LiveStream {
   private gather = 0
   private watchers = new Set<(live: boolean) => void>()
   private connected = false
-  private on_ = readEnabled()
   private last = new Map<Topic, number>()
   private paced = new Map<Topic, number>()
 
   constructor(private url: string) {
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && this.on_) this.fireAll()
+      if (document.visibilityState === 'visible') this.fireAll()
       this.schedule()
     })
-    const sync = () => {
-      const v = readEnabled()
-      if (v === this.on_) return
-      this.on_ = v
-      // Back on: what changed meanwhile is read once.
-      if (v) this.fireAll()
-      for (const w of this.watchers) w(this.connected)
-      this.schedule()
-    }
-    window.addEventListener(LIVE_EVENT, sync)
-    window.addEventListener('storage', sync)
-  }
-
-  /** The Live switch: off, nothing reads by itself. */
-  get enabled() {
-    return this.on_
-  }
-
-  setEnabled(on: boolean) {
-    try {
-      window.localStorage.setItem(LIVE_KEY, on ? 'on' : 'off')
-    } catch {
-      // Not remembered, but this tab still follows it.
-    }
-    window.dispatchEvent(new Event(LIVE_EVENT))
   }
 
   /** Call fn when any of topics changes; returns the way to stop. */
@@ -147,7 +109,7 @@ class LiveStream {
    * which keeps the UI reading the agent's, is dropped once unwatched.
    */
   private wanted(): string {
-    if (document.visibilityState === 'hidden' || !this.on_) return ''
+    if (document.visibilityState === 'hidden') return ''
     const set = new Set<Topic>()
     for (const t of this.opened.split(',')) if (t !== '' && t !== 'logs') set.add(t as Topic)
     for (const l of this.listeners) for (const t of l.topics) set.add(t)
@@ -201,7 +163,7 @@ class LiveStream {
             t,
             window.setTimeout(() => {
               this.paced.delete(t)
-              if (this.on_ && document.visibilityState === 'visible') this.fire(t)
+              if (document.visibilityState === 'visible') this.fire(t)
             }, wait),
           )
         return
