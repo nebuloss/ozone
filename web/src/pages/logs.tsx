@@ -104,7 +104,7 @@ function useLog(paused: boolean) {
   }, [rows, paused, reset])
 
   useOnChange(READS.logs, poll)
-  return { rows, error, waiting, clearWaiting: () => setWaiting(0), updatedAt, refreshing, refresh: poll }
+  return { rows, error, waiting, clearWaiting: () => setWaiting(0), updatedAt, refreshing }
 }
 
 /** When the list was last read, after claudication's freshness line. */
@@ -125,7 +125,7 @@ function Freshness({ updatedAt, refreshing, note }: { updatedAt: number; refresh
 
 export function Logs({ host }: { host?: string }) {
   const [paused, setPaused] = useState(false)
-  const { rows, error, waiting, clearWaiting, updatedAt, refreshing, refresh } = useLog(paused)
+  const { rows, error, waiting, clearWaiting, updatedAt, refreshing } = useLog(paused)
   // While paused, the rows on screen stay as they were: new ones are held.
   const [frozen, setFrozen] = useState<LogEntry[] | null>(null)
   const [kind, setKind] = useState<Kind>(host ? 'http' : 'all')
@@ -178,9 +178,6 @@ export function Logs({ host }: { host?: string }) {
         actions={
           <>
             <Freshness updatedAt={updatedAt} refreshing={refreshing} note={paused ? 'paused' : live ? '' : 'reconnecting'} />
-            <TextButton icon="refresh" onClick={() => void refresh()} disabled={refreshing || rows === null}>
-              Refresh
-            </TextButton>
             <TonalButton icon={paused ? 'play' : 'pause'} onClick={() => pause(!paused)}>
               {paused ? (waiting > 0 ? `Resume (${waiting} new)` : 'Resume') : 'Pause'}
             </TonalButton>

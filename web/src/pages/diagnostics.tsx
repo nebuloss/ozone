@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import { api, type Diagnostics } from '../api'
-import { Banner, Card, CardTitle, Chip, PageHeader, Spinner, TonalButton, useLive, useLoad } from '../kit'
+import { Banner, Card, CardTitle, Chip, PageHeader, Spinner, useLive, useLoad } from '../kit'
 import { TOPICS } from '../live'
 import { ApplySaved } from './overview'
 
@@ -78,26 +78,6 @@ const RESULTS: Record<string, { label: string; bad?: boolean }> = {
   ratelimit: { label: 'Rate limited', bad: true },
   formerr: { label: 'Malformed', bad: true },
   rejected: { label: 'Answer rejected', bad: true },
-}
-
-function CheckNow({ running }: { running: boolean }) {
-  const [busy, setBusy] = useState(false)
-  return (
-    <TonalButton
-      icon="refresh"
-      disabled={busy || running}
-      onClick={async () => {
-        setBusy(true)
-        try {
-          await api.overview(true)
-        } finally {
-          setBusy(false)
-        }
-      }}
-    >
-      {busy || running ? 'Checking…' : 'Check now'}
-    </TonalButton>
-  )
 }
 
 /** /settings/diagnostics */
@@ -201,7 +181,7 @@ export function DiagnosticsPage() {
       )}
 
       <Card>
-        <CardTitle description="The UI checks the agent every 30 seconds, and after every change: its configuration, each site and each DNS server." aside={<CheckNow running={c.running} />}>
+        <CardTitle description="The UI checks the agent every 30 seconds, and after every change: its configuration, each site and each DNS server.">
           Checks
         </CardTitle>
         {c.error && <Banner tone="error" className="mb-4">{c.error}</Banner>}
