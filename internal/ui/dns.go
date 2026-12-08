@@ -179,7 +179,7 @@ func (s *Server) putDNSSettings(w http.ResponseWriter, r *http.Request, se *sess
 	}, nil); !ok {
 		return
 	}
-	s.cfg.Logger.Info("DNS settings saved", "user", se.user, "enabled", in.Enabled)
+	s.logChange(r, se, "DNS settings saved", "enabled", set.Enabled, "listen", set.Listen, "allow", set.Allow, "rate_limit", set.RateLimit)
 	// The page as it now is.
 	s.dns(w, r, se)
 }
@@ -249,14 +249,21 @@ func (s *Server) saveServer(w http.ResponseWriter, r *http.Request, se *session)
 	}, nil); !ok {
 		return
 	}
-	s.cfg.Logger.Info("DNS server saved", "user", se.user, "server", in.Name)
+	s.logChange(r, se, "DNS server saved", "id", id, "server", strings.TrimSpace(in.Name), "names", in.Names, "upstreams", len(in.Upstreams))
 	if _, d, c, ok := s.load(w, r); ok {
 		writeFound(w, dnsOf(d, c).Servers, func(x serverJSON) bool { return x.ID == id }, "no such DNS server")
 	}
 }
 
 func (s *Server) deleteServer(w http.ResponseWriter, r *http.Request, se *session) {
-	s.deleteByID(w, r, se, "DNS server removed", (*store.Tx).DeleteServer)
+	s.deleteByID(w, r, se, "DNS server removed", func(d *store.Data, id int64) string {
+		for _, x := range d.Servers {
+			if x.ID == id {
+				return x.Name
+			}
+		}
+		return ""
+	}, (*store.Tx).DeleteServer)
 }
 
 // saveZone adds a zone (POST) or changes one (PUT): its suffix and mode.
@@ -284,7 +291,7 @@ func (s *Server) saveZone(w http.ResponseWriter, r *http.Request, se *session) {
 	}, nil, live.Sites); !ok {
 		return
 	}
-	s.cfg.Logger.Info("zone saved", "user", se.user, "zone", z.Suffix)
+	s.logChange(r, se, "zone saved", "zone", z.Suffix, "mode", z.Mode, "was", orig)
 	if _, d, c, ok := s.load(w, r); ok {
 		writeFound(w, dnsOf(d, c).Zones, func(j zoneJSON) bool { return j.Suffix == z.Suffix }, "no such zone")
 	}
@@ -329,7 +336,7 @@ func (s *Server) deleteZone(w http.ResponseWriter, r *http.Request, se *session)
 	}, nil, live.Sites); !ok {
 		return
 	}
-	s.cfg.Logger.Info("zone removed", "user", se.user, "zone", suffix)
+	s.logChange(r, se, "zone removed", "zone", suffix)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -355,7 +362,7 @@ func (s *Server) saveGroup(w http.ResponseWriter, r *http.Request, se *session) 
 	}, nil); !ok {
 		return
 	}
-	s.cfg.Logger.Info("group saved", "user", se.user, "group", name)
+	s.logChange(r, se, "group saved", "id", id, "group", name)
 	if _, d, c, ok := s.load(w, r); ok {
 		writeFound(w, dnsOf(d, c).Groups, func(g recordGroupJSON) bool { return g.ID == id }, "no such group")
 	}
@@ -363,7 +370,14 @@ func (s *Server) saveGroup(w http.ResponseWriter, r *http.Request, se *session) 
 
 // deleteGroup removes a group and its records.
 func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request, se *session) {
-	s.deleteByID(w, r, se, "group removed, with its records", (*store.Tx).DeleteGroup)
+	s.deleteByID(w, r, se, "group removed, with its records", func(d *store.Data, id int64) string {
+		for _, g := range d.Groups {
+			if g.ID == id {
+				return g.Name
+			}
+		}
+		return ""
+	}, (*store.Tx).DeleteGroup)
 }
 
 // saveRecord adds a static record to a group (POST) or changes one (PUT,
@@ -410,12 +424,19 @@ func (s *Server) saveRecord(w http.ResponseWriter, r *http.Request, se *session)
 	}, nil); !ok {
 		return
 	}
-	s.cfg.Logger.Info("record saved", "user", se.user, "record", rec.Name)
+	s.logChange(r, se, "record saved", "id", id, "record", rec.Name, "type", rec.Type, "value", rec.Value, "group_id", rec.GroupID)
 	writeJSON(w, http.StatusOK, recordJSON{ID: id, Name: rec.Name, Type: rec.Type, Value: rec.Value, GroupID: rec.GroupID})
 }
 
 func (s *Server) deleteRecord(w http.ResponseWriter, r *http.Request, se *session) {
-	s.deleteByID(w, r, se, "record removed", (*store.Tx).DeleteRecord)
+	s.deleteByID(w, r, se, "record removed", func(d *store.Data, id int64) string {
+		for _, x := range d.Records {
+			if x.ID == id {
+				return x.Name + " " + x.Type + " " + x.Value
+			}
+		}
+		return ""
+	}, (*store.Tx).DeleteRecord)
 }
 
 var lookupTypes = map[string]bool{"A": true, "AAAA": true, "CNAME": true, "TXT": true, "MX": true, "NS": true, "SOA": true, "PTR": true, "SRV": true}

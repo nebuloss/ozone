@@ -2,9 +2,11 @@ package agentcmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/nebuloss/ozone/internal/agentcfg"
 	"github.com/nebuloss/ozone/internal/render"
+	"github.com/nebuloss/ozone/internal/store"
 	"github.com/nebuloss/ozone/internal/version"
 )
 
@@ -109,6 +112,10 @@ func StatusConfig(ctx context.Context, c *agentcfg.Config, now time.Time) (*Repo
 		}
 	}
 
+	// What doesn't need the agent: its database, and the web UI.
+	checkDatabase(ctx, r, c)
+	checkUI(ctx, r, c)
+
 	running, err := a.get(ctx, "/config/")
 	if err != nil {
 		r.check(false, agent, "not running or admin endpoint unreachable: %v", err)
@@ -130,7 +137,7 @@ func StatusConfig(ctx context.Context, c *agentcfg.Config, now time.Time) (*Repo
 	// upstream costs its timeout once, not once per line. The results are
 	// merged in the configuration's order, so the report reads the same
 	// every time.
-	var jobs []func(*Report)
+	jobs := []func(*Report){func(r *Report) { checkCertWatch(ctx, a, r) }}
 	for _, s := range c.Sites {
 		jobs = append(jobs, func(r *Report) {
 			lookup := func(name string) {
@@ -183,7 +190,7 @@ func StatusConfig(ctx context.Context, c *agentcfg.Config, now time.Time) (*Repo
 		for _, x := range c.DNS.Servers {
 			for _, u := range x.Upstreams {
 				jobs = append(jobs, func(r *Report) {
-					dial(ctx, a, r, ServerSubject(x.Name), "", dnsTCPAddr(u))
+					askUpstream(ctx, a, r, x, u)
 				})
 			}
 		}
@@ -275,18 +282,160 @@ func dial(ctx context.Context, a *admin, r *Report, subject, what, addr string) 
 	}
 }
 
-// dnsTCPAddr is the TCP address of a DNS upstream, port 53 (853 for tls)
-// unless given.
-func dnsTCPAddr(u agentcfg.Upstream) string {
-	if _, _, err := net.SplitHostPort(u.Addr); err == nil {
-		return u.Addr
+// askUpstream asks one upstream of DNS server x a real query, from the
+// agent, over the upstream's own protocol (UDP, TCP or TLS). Opening a TCP
+// connection said nothing of a UDP-only server, nor of one that refuses
+// the agent's queries.
+func askUpstream(ctx context.Context, a *admin, r *Report, x agentcfg.Server, u agentcfg.Upstream) {
+	subject, up := ServerSubject(x.Name), upstreamURL(u)
+	name, qtype := probeQuestion(x)
+	var ans Answer
+	q := url.Values{"server": {x.Name}, "upstream": {up}, "name": {name}, "type": {qtype}}
+	switch err := a.getJSON(ctx, "/ozone/lookup?"+q.Encode(), &ans); {
+	case err != nil:
+		r.check(false, subject, "%s: %v", up, err)
+	case ans.Error != "":
+		r.check(false, subject, "%s doesn't answer %s %s: %s", up, name, qtype, ans.Error)
+	default:
+		// NXDOMAIN is still the server answering; SERVFAIL and REFUSED
+		// are what makes the agent try the next one.
+		okay := ans.Rcode == "NOERROR" || ans.Rcode == "NXDOMAIN"
+		r.check(okay, subject, "%s answers %s for %s %s (%d ms)", up, ans.Rcode, name, qtype, ans.Ms)
 	}
-	port := "53"
-	if strings.EqualFold(u.Proto, "tls") {
-		port = "853"
-	}
-	return net.JoinHostPort(strings.Trim(u.Addr, "[]"), port)
 }
+
+// probeQuestion is what a DNS server's check asks: the SOA of its first
+// name, since a server for private names may refuse any other, or, for a
+// default server, the root's NS, which every resolver answers.
+func probeQuestion(x agentcfg.Server) (name, qtype string) {
+	if len(x.Names) > 0 {
+		return x.Names[0], "SOA"
+	}
+	return ".", "NS"
+}
+
+// upstreamURL names a DNS upstream as zonedns does: proto://host:port,
+// port 53 (853 for tls) unless given, udp unless said.
+func upstreamURL(u agentcfg.Upstream) string {
+	proto := strings.ToLower(u.Proto)
+	if proto == "" {
+		proto = "udp"
+	}
+	addr := u.Addr
+	if _, _, err := net.SplitHostPort(addr); err != nil {
+		port := "53"
+		if proto == "tls" {
+			port = "853"
+		}
+		addr = net.JoinHostPort(strings.Trim(addr, "[]"), port)
+	}
+	return proto + "://" + addr
+}
+
+// checkDatabase opens the database as check and apply do (read-only, at
+// this build's schema) and has SQLite check its pages.
+func checkDatabase(ctx context.Context, r *Report, c *agentcfg.Config) {
+	s, err := store.OpenReadOnly(ctx, c.Database)
+	switch {
+	case errors.Is(err, store.ErrNoDatabase):
+		r.add(Info, "database", "%s doesn't exist yet (ozone import or the web UI creates it)", c.Database)
+		return
+	case err != nil:
+		r.check(false, "database", "%v", err)
+		return
+	}
+	defer s.Close()
+	if err := s.QuickCheck(ctx); err != nil {
+		r.check(false, "database", "%s: %v", c.Database, err)
+		return
+	}
+	r.check(true, "database", "%s, schema %d, quick_check ok", c.Database, store.SchemaVersion())
+}
+
+// uiTimeout bounds the web UI's check.
+const uiTimeout = 5 * time.Second
+
+// checkUI asks the web UI for its session where it listens (ui.listen,
+// or the default for its stage): any answer of its own, logged in or
+// not, says it is up. Without a ui section it isn't checked.
+func checkUI(ctx context.Context, r *Report, c *agentcfg.Config) {
+	if c.UI == nil {
+		r.add(Info, "web UI", "no ui section in config.yaml: not checked")
+		return
+	}
+	addr := uiProbeAddr(c.UIListen())
+	ctx, cancel := context.WithTimeout(ctx, uiTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/api/session", nil)
+	if err != nil {
+		r.check(false, "web UI", "%v", err)
+		return
+	}
+	start := time.Now()
+	resp, err := (&http.Client{Transport: transportFor(addr)}).Do(req)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		r.check(false, "web UI", "%s doesn't answer: %v", addr, err)
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	resp.Body.Close()
+	ms := time.Since(start).Milliseconds()
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusUnauthorized:
+		r.check(true, "web UI", "answers on %s (%d ms)", addr, ms)
+	default:
+		r.check(false, "web UI", "%s answers HTTP %d", addr, resp.StatusCode)
+	}
+}
+
+// uiProbeAddr is where to reach a UI listening on listen: through
+// loopback when it listens on every address.
+func uiProbeAddr(listen string) string {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return listen
+	}
+	ip, err := netip.ParseAddr(host)
+	switch {
+	case host == "" || (err == nil && ip.IsUnspecified() && ip.Is4()):
+		host = "127.0.0.1"
+	case err == nil && ip.IsUnspecified():
+		host = "::1"
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// checkCertWatch reports certwatch's last reload, and the error that
+// keeps a renewed certificate from being served. An agent without
+// certificates has no certwatch (404): nothing to say.
+func checkCertWatch(ctx context.Context, a *admin, r *Report) {
+	var w struct {
+		Files      int       `json:"files"`
+		Reloads    int       `json:"reloads"`
+		LastReload time.Time `json:"last_reload"`
+		Error      string    `json:"error"`
+		ErrorAt    time.Time `json:"error_at"`
+	}
+	err := a.getJSON(ctx, "/ozone/certwatch", &w)
+	var he *HTTPError
+	switch {
+	case errors.As(err, &he) && he.Status == http.StatusNotFound:
+	case err != nil:
+		r.check(false, "certwatch", "%v", err)
+	case w.Error != "":
+		r.check(false, "certwatch", "renewed certificates not served since %s: %s (tried again every minute)", w.ErrorAt.UTC().Format(timeUTC), w.Error)
+	case w.Reloads > 0:
+		r.check(true, "certwatch", "watching %d file(s), %d reload(s) after a renewal, the last at %s", w.Files, w.Reloads, w.LastReload.UTC().Format(timeUTC))
+	default:
+		r.check(true, "certwatch", "watching %d file(s), no renewal since the agent started", w.Files)
+	}
+}
+
+const timeUTC = "2006-01-02 15:04 UTC"
 
 func contains(list []string, s string) bool {
 	for _, x := range list {

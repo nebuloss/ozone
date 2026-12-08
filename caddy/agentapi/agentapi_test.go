@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -86,7 +88,7 @@ func TestBadRequests(t *testing.T) {
 
 func TestNoDNS(t *testing.T) {
 	// No config is running, so there is no zonedns app.
-	for _, target := range []string{"/ozone/stats", "/ozone/lookup?name=x.example"} {
+	for _, target := range []string{"/ozone/stats", "/ozone/lookup?name=x.example", "/ozone/certwatch"} {
 		if _, err := call(t, http.MethodGet, target); status(err) != http.StatusNotFound {
 			t.Errorf("%s: %v", target, err)
 		}
@@ -244,5 +246,40 @@ func TestLookupServer(t *testing.T) {
 	}
 	if _, err := call(t, http.MethodGet, "/ozone/lookup?name=x.test&server=nope"); status(err) != http.StatusNotFound {
 		t.Errorf("unknown server: %v", err)
+	}
+	// One upstream of a server, by its protocol and address.
+	up := cfg["apps"].(map[string]any)["zonedns"].(map[string]any)["servers"].([]any)[1].(map[string]any)["upstreams"].([]any)[0].(map[string]any)["addr"].(string)
+	if a := ask("/ozone/lookup?name=.&type=NS&server=public&upstream=udp://" + up); a.Upstream != "udp://"+up || a.Rcode != "NOERROR" || a.Error != "" {
+		t.Errorf("upstream: %+v", a)
+	}
+	if _, err := call(t, http.MethodGet, "/ozone/lookup?name=.&server=public&upstream=tcp://"+up); status(err) != http.StatusNotFound {
+		t.Errorf("unknown upstream: %v", err)
+	}
+}
+
+// TestCertWatch runs a config with certwatch: the endpoint says how many
+// files it watches, and no reload yet.
+func TestCertWatch(t *testing.T) {
+	cert := filepath.Join(t.TempDir(), "fullchain.pem")
+	if err := os.WriteFile(cert, []byte("cert"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := map[string]any{
+		"admin":   map[string]any{"disabled": true},
+		"logging": map[string]any{"logs": map[string]any{"default": map[string]any{"level": "ERROR"}}},
+		"apps":    map[string]any{"certwatch": map[string]any{"paths": []string{cert}}},
+	}
+	raw, _ := json.Marshal(cfg)
+	if err := caddy.Load(raw, true); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = caddy.Stop() })
+	w, err := call(t, http.MethodGet, "/ozone/certwatch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got CertWatch
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Files != 1 || got.Reloads != 0 || got.Error != "" {
+		t.Errorf("certwatch: %+v %v (%s)", got, err, w.Body.String())
 	}
 }

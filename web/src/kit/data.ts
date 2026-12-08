@@ -43,7 +43,7 @@ export function useOnChange(on: readonly Topic[] | undefined, tick: () => Promis
 }
 
 /**
- * What each read last returned, by the read (its source) and its arguments:
+ * What each read last returned, by the read's key and its arguments (deps):
  * a screen opened again shows it at once, and reads afresh behind it,
  * rather than a spinner for every move between sections.
  */
@@ -58,9 +58,13 @@ export function forgetReads() {
  * Load data, again when deps change, and in the background whenever a topic
  * it reads changes. A background read keeps what is on screen: it never
  * shows a spinner, and a failure leaves the last good data.
+ *
+ * name is the read's key in the cache of last reads, with deps: screens
+ * reading the same thing share a name, and two reads returning different
+ * data must not.
  */
-export function useLoad<T>(load: () => Promise<T>, deps: unknown[] = [], on?: readonly Topic[]) {
-  const key = load.toString() + JSON.stringify(deps)
+export function useLoad<T>(name: string, load: () => Promise<T>, deps: unknown[] = [], on?: readonly Topic[]) {
+  const key = name + JSON.stringify(deps)
   const [data, setData] = useState<T | null>(() => (lastRead.get(key) as T | undefined) ?? null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(() => !lastRead.has(key))

@@ -28,7 +28,7 @@ import (
 func init() {
 	caddycmd.RegisterCommand(caddycmd.Command{
 		Name:  "ui",
-		Usage: "[--listen <addr>] [--config <config.yaml>]",
+		Usage: "[--listen <addr>] [--config <config.yaml>] [--log-level <level>]",
 		Short: "Serve the agent's web UI",
 		Long: "Serves the web UI: sites, zones, DNS settings, DNS servers and static records, kept in the database " +
 			"(config.yaml's database, default /var/lib/ozone/ozone.db, created if missing), each change validated and applied at once. " +
@@ -40,10 +40,16 @@ func init() {
 			f := cmd.Flags()
 			f.String("listen", "", "address to listen on (default: ui.listen in config.yaml, else 127.0.0.1:2080 when it publishes the UI as a site, 0.0.0.0:2080 otherwise)")
 			f.StringP("config", "c", agentcfg.DefaultConfig, "the agent's config.yaml")
+			f.String("log-level", "info", "the least level logged: debug, info, warn or error")
 			cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 				listen, _ := f.GetString("listen")
 				config, _ := f.GetString("config")
-				return runUI(listen, config)
+				var level slog.Level
+				name, _ := f.GetString("log-level")
+				if err := level.UnmarshalText([]byte(name)); err != nil {
+					return fmt.Errorf("--log-level %q: want debug, info, warn or error", name)
+				}
+				return runUI(listen, config, level)
 			}
 		},
 	})
@@ -66,8 +72,8 @@ func init() {
 	})
 }
 
-func runUI(listen, config string) error {
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+func runUI(listen, config string, level slog.Level) error {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	f, err := agentcfg.LoadFile(config)
 	if err != nil {
 		return err

@@ -62,7 +62,10 @@ export function useLog(paused: boolean, { host, tail = LOG_TAIL, keep = 2000 }: 
   }, [rows, paused, reset, host, keep])
 
   useOnChange(READS.logs, poll)
-  return { rows, error, waiting, clearWaiting: () => setWaiting(0), updatedAt, refreshing }
+  // The list holds keep rows at most: when more than that arrive while
+  // paused, the newest push the older new ones out too, and resuming shows
+  // keep of them, not all: the count stops there, with waitingMore.
+  return { rows, error, waiting: Math.min(waiting, keep), waitingMore: waiting > keep, clearWaiting: () => setWaiting(0), updatedAt, refreshing }
 }
 
 /**

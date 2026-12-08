@@ -184,6 +184,7 @@ func TestValidationErrors(t *testing.T) {
 		{"bad listen", "adm", func(c *Config) { c.DNS.Listen = []string{"adm"} }, "dns listen"},
 		{"empty allow", "srv", func(c *Config) { c.DNS.Allow = nil }, "nobody could query it"},
 		{"bad allow", "srv", func(c *Config) { c.DNS.Allow = []string{"lan"} }, `"lan" is not an address or CIDR`},
+		{"bad trusted proxy", "dmz", func(c *Config) { c.UI = &UI{TrustedProxies: []string{"10.0.60.5", "adm"}} }, `trusted_proxies "adm"`},
 		{"server inside own zone", "dev", func(c *Config) {
 			c.DNS.Servers = append(c.DNS.Servers, Server{Name: "x", Names: []string{"x.dev.patapouf.club"}, Upstreams: []Upstream{{Addr: "10.0.0.1"}}})
 		}, "inside this agent's authoritative zone"},

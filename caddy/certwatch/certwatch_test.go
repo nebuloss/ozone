@@ -138,6 +138,60 @@ func TestFailedReloadIsRetried(t *testing.T) {
 	eventually(t, "retries", func() bool { return calls.Load() >= 3 })
 }
 
+// A refused reload is kept as the status's error until a reload works;
+// files back to what the running config loaded clear it too.
+func TestStatusKeepsTheReloadError(t *testing.T) {
+	// Under the lock: a reload started by an earlier test may still be
+	// reporting.
+	status.mu.Lock()
+	status.s = Status{}
+	status.mu.Unlock()
+	dir := t.TempDir()
+	cert := filepath.Join(dir, "fullchain.pem")
+	write(t, cert, "cert v1")
+	var refuse atomic.Bool
+	refuse.Store(true)
+	a := &App{
+		Paths:        []string{cert},
+		Debounce:     caddy.Duration(10 * time.Millisecond),
+		PollInterval: caddy.Duration(20 * time.Millisecond),
+		reload: func() error {
+			if refuse.Load() {
+				return errors.New("loading new config: bad key")
+			}
+			return nil
+		},
+	}
+	ctx, cancel := caddy.NewContext(caddy.Context{Context: context.Background()})
+	defer cancel()
+	if err := a.Provision(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer a.Stop()
+	write(t, cert, "cert v2")
+	eventually(t, "the error", func() bool { return CurrentStatus().Error == "loading new config: bad key" })
+	if CurrentStatus().ErrorAt.IsZero() {
+		t.Error("no time for the error")
+	}
+	refuse.Store(false)
+	eventually(t, "a reload", func() bool { s := CurrentStatus(); return s.Reloads >= 1 && s.Error == "" && !s.LastReload.IsZero() })
+
+	// Put back as they were (this app's baseline): nothing is pending.
+	status.failed("loading new config: bad key", time.Now())
+	a.check()
+	if s := CurrentStatus(); s.Error == "" {
+		t.Errorf("error cleared while v2 is still pending: %+v", s)
+	}
+	write(t, cert, "cert v1")
+	a.check()
+	if s := CurrentStatus(); s.Error != "" {
+		t.Errorf("error kept with the files as loaded: %+v", s)
+	}
+}
+
 func TestMissingPathAppearing(t *testing.T) {
 	dir := t.TempDir()
 	cert := filepath.Join(dir, "fullchain.pem")

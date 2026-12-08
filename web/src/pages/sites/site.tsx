@@ -1,4 +1,4 @@
-import { api, type CheckState, type Group, type Site, type SiteInput } from '../../api'
+import { api, type CheckState, type Group, type Site, type SiteDetail, type SiteInput } from '../../api'
 import { CertChip } from '../../components/cert-chip'
 import { type IconName } from '../../icons'
 import {
@@ -108,9 +108,10 @@ function SiteStatus({ site, group, checkedAt }: { site: Site; group?: Group; che
  */
 export function SitePage({ name }: { name?: string }) {
   const editing = name !== undefined
-  const existing = useLoad<Site | null>(() => (editing ? api.site(name) : Promise.resolve(null)), [name], READS.sites)
-  const zones = useLoad(() => api.sites().then((s) => s.zones))
-  const checks = useLoad(() => (editing ? api.overview() : Promise.resolve(null)), [name], READS.checks)
+  // One read for a site: itself, the zones and its checks. A new site
+  // has none of it yet, and reads the zones alone, from the site list.
+  const existing = useLoad<SiteDetail | null>('site', () => (editing ? api.site(name) : Promise.resolve(null)), [name], editing ? READS.site : undefined)
+  const zones = useLoad<string[] | null>('site-zones', () => (editing ? Promise.resolve(null) : api.sites().then((s) => s.zones)), [editing], editing ? undefined : READS.sites)
   const snack = useSnack()
   const confirm = useConfirm()
   const { form, set, dirty, busy, error, discard, formProps } = useEditForm({
@@ -132,8 +133,8 @@ export function SitePage({ name }: { name?: string }) {
   if (editing && existing.loading && !existing.data) return <Spinner />
   if (editing && (existing.error || !existing.data)) return <Banner tone="error">{existing.error || 'No such site.'}</Banner>
   const s = existing.data
-  const z = zones.data ?? []
-  const group = checks.data?.groups.find((g) => g.subject === name)
+  const z = (editing ? s?.zones : zones.data) ?? []
+  const group = s?.checks ?? undefined
   const url = s ? `${s.https ? 'https' : 'http'}://${s.name}/` : ''
 
   return (
@@ -172,7 +173,7 @@ export function SitePage({ name }: { name?: string }) {
         }
       />
 
-      {s && <SiteStatus site={s} group={group} checkedAt={checks.data?.checked_at} />}
+      {s && <SiteStatus site={s} group={group} checkedAt={s.checked_at} />}
 
       {error && <Banner tone="error" className="mb-4">{error}</Banner>}
       <form {...formProps} className="grid gap-4">

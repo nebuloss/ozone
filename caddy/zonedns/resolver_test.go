@@ -12,6 +12,7 @@ import (
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
+	"codeberg.org/miekg/dns/rdata"
 	"go.uber.org/zap"
 
 	"github.com/nebuloss/ozone/caddy/accesslog"
@@ -423,6 +424,57 @@ func TestLookup(t *testing.T) {
 	}
 	if _, err := new(App).Lookup(context.Background(), "x", dns.TypeA); err == nil {
 		t.Error("unprovisioned app answered")
+	}
+}
+
+// Each upstream of a server is asked on its own, and every answer is
+// reported as it is: a REFUSED is not taken for a working upstream.
+func TestLookupUpstream(t *testing.T) {
+	ex := &fakeExchanger{answers: map[string]func(*dns.Msg) (*dns.Msg, error){
+		"10.1.0.1:53": upstreamRcode(dns.RcodeRefused),
+		"10.1.0.2:53": upstreamA("10.1.9.9"),
+	}}
+	a := &App{resolver: newTestResolver(t, ex)}
+	ctx := context.Background()
+	got, err := a.LookupUpstream(ctx, "corp", "udp://10.1.0.1:53", "corp", dns.TypeSOA)
+	if err != nil || got.Rcode != "REFUSED" || got.Upstream != "udp://10.1.0.1:53" || got.Error != "" {
+		t.Errorf("refusing upstream: %+v %v", got, err)
+	}
+	got, err = a.LookupUpstream(ctx, "corp", "udp://10.1.0.2:53", "x.corp", dns.TypeA)
+	if err != nil || got.Rcode != "NOERROR" || got.Result != resultForwarded || len(got.Values) != 1 || got.Values[0] != "10.1.9.9" {
+		t.Errorf("second upstream: %+v %v", got, err)
+	}
+	if len(ex.calls) != 2 || ex.calls[1] != "10.1.0.2:53" {
+		t.Errorf("asked %v, want each upstream once", ex.calls)
+	}
+	got, err = a.LookupUpstream(ctx, "priv", "udp://10.1.0.3:53", "priv.corp", dns.TypeSOA)
+	if err != nil || got.Rcode != "" || got.Error == "" || got.Result != resultUpstream {
+		t.Errorf("dead upstream: %+v %v", got, err)
+	}
+	if _, err := a.LookupUpstream(ctx, "corp", "tcp://10.1.0.1:53", "corp", dns.TypeSOA); !errors.Is(err, ErrUnknownUpstream) {
+		t.Errorf("another protocol is another upstream: %v", err)
+	}
+	if _, err := a.LookupUpstream(ctx, "nope", "udp://10.1.0.1:53", "corp", dns.TypeSOA); !errors.Is(err, ErrUnknownServer) {
+		t.Errorf("unknown server: %v", err)
+	}
+}
+
+// The answer a client gets is its own: changing it (as ServeDNS does when
+// it packs or truncates it) leaves the cached answer intact.
+func TestCachedAnswerIsTheClients(t *testing.T) {
+	ex := &fakeExchanger{answers: map[string]func(*dns.Msg) (*dns.Msg, error){"9.9.9.9:53": upstreamA("192.0.2.1")}}
+	r := newTestResolver(t, ex)
+	for i := range 3 {
+		resp, result, _ := r.resolve(context.Background(), lan, query("example.org.", dns.TypeA))
+		if want := []string{resultForwarded, resultCache, resultCache}[i]; result != want || strings.Join(answers(resp), "|") != "example.org. A 192.0.2.1" {
+			t.Fatalf("answer %d: %s %v", i, result, answers(resp))
+		}
+		resp.Answer[0].Header().TTL = 1
+		resp.Answer[0].(*dns.A).A = rdata.A{Addr: netip.MustParseAddr("192.0.2.66")}
+		resp.Answer = nil
+	}
+	if m := r.cache.get(cacheKey(query("example.org.", dns.TypeA).Question[0], false)); m == nil || m.Answer[0].Header().TTL < 299 {
+		t.Errorf("cached answer changed: %v", m)
 	}
 }
 

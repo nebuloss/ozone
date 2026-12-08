@@ -3,8 +3,10 @@ package ui
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/nebuloss/ozone/internal/agentcfg"
 	"github.com/nebuloss/ozone/internal/live"
@@ -69,13 +71,43 @@ func (s *Server) listSites(w http.ResponseWriter, r *http.Request, _ *session) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// siteDetail is one site as its page shows it: the site, the zones its
+// name and aliases may be under, and its checks from the last report
+// (null before the first one), so the page needs no other read.
+type siteDetail struct {
+	siteJSON
+	Zones     []string   `json:"zones"`
+	Checks    *groupJSON `json:"checks"`
+	CheckedAt time.Time  `json:"checked_at,omitzero"`
+}
+
 func (s *Server) getSite(w http.ResponseWriter, r *http.Request, _ *session) {
 	_, _, c, ok := s.load(w, r)
 	if !ok {
 		return
 	}
 	name := agentcfg.Name(r.PathValue("name"))
-	writeFound(w, s.sitesJSON(c), func(j siteJSON) bool { return j.Name == name }, "no such site")
+	sites := s.sitesJSON(c)
+	i := slices.IndexFunc(sites, func(j siteJSON) bool { return j.Name == name })
+	if i < 0 {
+		writeError(w, http.StatusNotFound, "no such site")
+		return
+	}
+	out := siteDetail{siteJSON: sites[i], Zones: []string{}}
+	for _, z := range c.Zones {
+		out.Zones = append(out.Zones, z.Suffix)
+	}
+	// The last report, at once (the overview's).
+	if rep, at, err := s.checks.get(r.Context(), false); err == nil && rep != nil {
+		out.CheckedAt = at
+		groups, _ := groupChecks(rep, c)
+		for k := range groups {
+			if groups[k].Subject == name {
+				out.Checks = &groups[k]
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // uiSite refuses the web UI's own site, which config.yaml's ui section
@@ -116,7 +148,7 @@ func (s *Server) saveSite(w http.ResponseWriter, r *http.Request, se *session) {
 	if !ok {
 		return
 	}
-	s.cfg.Logger.Info("site saved", "user", se.user, "site", site.Name)
+	s.logChange(r, se, "site saved", "site", site.Name, "was", orig, "upstream", site.Upstream, "certificate", site.Certificate, "aliases", site.Aliases)
 	for _, j := range s.sitesJSON(c) {
 		if j.Name == site.Name {
 			writeJSON(w, http.StatusOK, j)
@@ -159,7 +191,7 @@ func (s *Server) deleteSite(w http.ResponseWriter, r *http.Request, se *session)
 	}, nil, live.Sites); !ok {
 		return
 	}
-	s.cfg.Logger.Info("site removed", "user", se.user, "site", name)
+	s.logChange(r, se, "site removed", "site", name)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -189,7 +221,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, se *session
 	}, nil); !ok {
 		return
 	}
-	s.cfg.Logger.Info("settings saved", "user", se.user)
+	s.logChange(r, se, "settings saved", "proxy_protocol", pp)
 	writeJSON(w, http.StatusOK, settingsJSON{ProxyProtocol: list(pp)})
 }
 

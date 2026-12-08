@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -200,9 +201,11 @@ func (a *App) check() {
 	sum, err := fingerprint(a.Paths)
 	if err != nil {
 		a.logger.Warn("reading certificates", zap.Error(err))
+		status.failed("reading the certificates: "+err.Error(), time.Now())
 		return
 	}
 	if bytes.Equal(sum, a.baseline) {
+		status.settled()
 		return
 	}
 	if !a.reloading.CompareAndSwap(false, true) {
@@ -210,13 +213,71 @@ func (a *App) check() {
 	}
 	a.logger.Info("certificates changed, reloading")
 	go func() {
-		if err := a.reload(); err != nil {
+		err := a.reload()
+		if err != nil {
 			a.logger.Error("reload after certificate change failed", zap.Error(err))
+			status.failed(err.Error(), time.Now())
 			// Let the next check try again: the running config is still
 			// the old one, this app included.
 			a.reloading.Store(false)
+			return
 		}
+		status.reloaded(time.Now())
 	}()
+}
+
+// Status is what certwatch has done since the agent started, for
+// `ozone status` (through the admin API's /ozone/certwatch).
+type Status struct {
+	// Reloads counts the reloads that worked; LastReload is the last.
+	Reloads    int       `json:"reloads"`
+	LastReload time.Time `json:"last_reload,omitzero"`
+	// Error is why the change seen last isn't served yet (the reload was
+	// refused, or the files couldn't be read), and ErrorAt when that
+	// happened; empty once a reload works. A refused reload is tried
+	// again at every check.
+	Error   string    `json:"error,omitempty"`
+	ErrorAt time.Time `json:"error_at,omitzero"`
+}
+
+// status outlives the apps: a reload that works replaces the app that
+// asked for it, and a failure has to be remembered past a reload of
+// something else.
+var status statusBox
+
+type statusBox struct {
+	mu sync.Mutex
+	s  Status
+}
+
+func (b *statusBox) failed(msg string, at time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.s.Error, b.s.ErrorAt = msg, at
+}
+
+func (b *statusBox) reloaded(at time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.s.Reloads++
+	b.s.LastReload = at
+	b.s.Error, b.s.ErrorAt = "", time.Time{}
+}
+
+// settled clears the error: the files are what the running config
+// loaded (put back as they were, or loaded since by an ozone apply), so no
+// change is waiting.
+func (b *statusBox) settled() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.s.Error, b.s.ErrorAt = "", time.Time{}
+}
+
+// CurrentStatus returns certwatch's reloads and its last error.
+func CurrentStatus() Status {
+	status.mu.Lock()
+	defer status.mu.Unlock()
+	return status.s
 }
 
 // reloadAutosaved reloads the config Caddy saved when it last loaded one.

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -17,10 +18,29 @@ type admin struct {
 }
 
 func newAdmin(listen string) *admin {
-	// Status opens a connection per check at once; keep them for reuse.
+	return &admin{base: "http://" + listen, client: &http.Client{Timeout: 30 * time.Second, Transport: transportFor(listen)}}
+}
+
+// transports holds one transport per address (host:port), for the life of
+// the process. The UI runs the status checks every 30 seconds and calls
+// the agent on every page: a transport made per call never reused a
+// connection, and each one left its idle sockets open for 90 seconds.
+var transports sync.Map // address -> *http.Transport
+
+// transportFor is the shared transport to addr: an agent's admin
+// endpoint, or the web UI's listener.
+func transportFor(addr string) *http.Transport {
+	if t, ok := transports.Load(addr); ok {
+		return t.(*http.Transport)
+	}
 	t := http.DefaultTransport.(*http.Transport).Clone()
+	// Status opens a connection per check at once; keep them for reuse.
 	t.MaxIdleConnsPerHost = 16
-	return &admin{base: "http://" + listen, client: &http.Client{Timeout: 30 * time.Second, Transport: t}}
+	// Local addresses only: never through an HTTP_PROXY from the
+	// environment.
+	t.Proxy = nil
+	actual, _ := transports.LoadOrStore(addr, t)
+	return actual.(*http.Transport)
 }
 
 // HTTPError is an error status from the agent's admin endpoint.

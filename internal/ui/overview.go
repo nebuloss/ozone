@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nebuloss/ozone/internal/agentcfg"
 	"github.com/nebuloss/ozone/internal/agentcmd"
 )
 
@@ -76,15 +77,24 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, _ *session) {
 		out.Version = rep.Version
 	}
 	out.Problems = rep.Problems
+	out.Groups, out.Info = groupChecks(rep, c)
+	writeJSON(w, http.StatusOK, out)
+}
+
+// groupChecks sorts a report's checks by subject (the agent, a site, a DNS
+// server), failing subjects first; the agent's informative lines (a
+// subject without a dot) are info instead.
+func groupChecks(rep *agentcmd.Report, c *agentcfg.Config) ([]groupJSON, []string) {
+	groups, info := []groupJSON{}, []string{}
 	index := map[string]int{}
 	for _, x := range rep.Checks {
 		if x.State == agentcmd.Info && !strings.Contains(x.Subject, ".") {
-			out.Info = append(out.Info, x.Subject+": "+x.Detail)
+			info = append(info, x.Subject+": "+x.Detail)
 			continue
 		}
 		i, ok := index[x.Subject]
 		if !ok {
-			i = len(out.Groups)
+			i = len(groups)
 			index[x.Subject] = i
 			kind := "agent"
 			switch {
@@ -93,16 +103,16 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, _ *session) {
 			case c.Site(x.Subject) != nil:
 				kind = "site"
 			}
-			out.Groups = append(out.Groups, groupJSON{Subject: x.Subject, Kind: kind, State: agentcmd.OK})
+			groups = append(groups, groupJSON{Subject: x.Subject, Kind: kind, State: agentcmd.OK})
 		}
-		g := &out.Groups[i]
+		g := &groups[i]
 		g.Checks = append(g.Checks, checkJSON{State: x.State, Detail: x.Detail})
 		if x.State == agentcmd.Fail {
 			g.State = agentcmd.Fail
 		}
 	}
-	sort.SliceStable(out.Groups, func(i, j int) bool {
-		return out.Groups[i].State == agentcmd.Fail && out.Groups[j].State != agentcmd.Fail
+	sort.SliceStable(groups, func(i, j int) bool {
+		return groups[i].State == agentcmd.Fail && groups[j].State != agentcmd.Fail
 	})
-	writeJSON(w, http.StatusOK, out)
+	return groups, info
 }

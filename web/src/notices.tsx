@@ -180,7 +180,7 @@ function NoticeCenter({ notices, onClose }: { notices: Notice[]; onClose: () => 
 
 /** The header's bell: how many notices, in the colour of the worst, and the centre on a click. */
 export function NoticeBell() {
-  const { data } = useLoad(() => api.notices(), [], READS.notices)
+  const { data } = useLoad('notices', () => api.notices(), [], READS.notices)
   const [open, setOpen] = useState(false)
   const notices = (data ?? []).filter((n) => !n.read)
   const worst = notices.some((n) => n.severity === 'error')

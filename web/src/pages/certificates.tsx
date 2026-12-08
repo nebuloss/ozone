@@ -45,7 +45,7 @@ export function Files({ c }: { c: { cert: string; key: string } }) {
 }
 
 export function Certificates() {
-  const { data, error, loading } = useLoad(() => api.certificates(), [], READS.certificates)
+  const { data, error, loading } = useLoad('certificates', () => api.certificates(), [], READS.certificates)
   const [q, setQ] = useState('')
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase()

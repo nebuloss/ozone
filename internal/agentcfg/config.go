@@ -100,6 +100,13 @@ type UI struct {
 	// get 403 before the login page. Empty: every client the firewall lets
 	// through. An agent whose sites USER reaches lists ADMIN and VPN here.
 	Allow []string `yaml:"allow,omitempty"`
+	// TrustedProxies lists the reverse proxies (address or CIDR), besides
+	// the agent itself on loopback, whose X-Forwarded-For and
+	// X-Forwarded-Proto the UI believes: another agent publishing this
+	// one's UI (dmz-adm-agent for dmz-agent). Without it, every client of
+	// such a UI looks like the proxy, one login lockout for all, and the
+	// session cookie isn't marked Secure. Read when `ozone ui` starts.
+	TrustedProxies []string `yaml:"trusted_proxies,omitempty"`
 }
 
 // UI listen addresses by default: behind the agent when it publishes the

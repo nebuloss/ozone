@@ -10,8 +10,8 @@ import { Expiry, Files } from './certificates'
  */
 
 export function CertOverview({ name }: { name: string }) {
-  const cert = useLoad<Cert>(() => api.certificate(name), [name], READS.certificates)
-  const sites = useLoad(() => api.sites(), [], READS.sites)
+  const cert = useLoad<Cert>('certificate', () => api.certificate(name), [name], READS.certificates)
+  const sites = useLoad('sites', () => api.sites(), [], READS.sites)
   if (cert.loading && !cert.data) return <Spinner />
   if (cert.error || !cert.data) return <Banner tone="error">{cert.error || 'No such certificate.'}</Banner>
   const c = cert.data

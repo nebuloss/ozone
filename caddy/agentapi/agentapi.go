@@ -9,6 +9,10 @@
 //	GET /ozone/lookup?name=N&type=A      resolve N through the agent's DNS
 //	GET /ozone/lookup?name=N&type=A&server=S
 //	                                     ask DNS server S (by name) directly
+//	GET /ozone/lookup?name=N&type=A&server=S&upstream=udp://IP:53
+//	                                     ask that one upstream of S
+//	GET /ozone/certwatch                 certificate reloads and the last
+//	                                     error (404 without certificates)
 //	GET /ozone/dial?addr=HOST:PORT       can the agent open TCP to an upstream
 //	GET /ozone/certificate?sni=NAME&addr=IP:443
 //	                                     the certificate the agent serves for NAME
@@ -35,6 +39,7 @@ import (
 	"github.com/caddyserver/caddy/v2"
 
 	"github.com/nebuloss/ozone/caddy/accesslog"
+	"github.com/nebuloss/ozone/caddy/certwatch"
 	"github.com/nebuloss/ozone/caddy/zonedns"
 )
 
@@ -64,6 +69,7 @@ func (API) Routes() []caddy.AdminRoute {
 		{Pattern: "/ozone/dial", Handler: get(dial)},
 		{Pattern: "/ozone/certificate", Handler: get(certificate)},
 		{Pattern: "/ozone/logs", Handler: get(logs)},
+		{Pattern: "/ozone/certwatch", Handler: get(certWatch)},
 	}
 }
 
@@ -163,13 +169,36 @@ func lookup(r *http.Request) (any, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	if server := r.URL.Query().Get("server"); server != "" {
-		ans, err := app.LookupServer(ctx, server, name, qtype)
-		if errors.Is(err, zonedns.ErrUnknownServer) {
+		var ans zonedns.Answer
+		var err error
+		if upstream := r.URL.Query().Get("upstream"); upstream != "" {
+			ans, err = app.LookupUpstream(ctx, server, upstream, name, qtype)
+		} else {
+			ans, err = app.LookupServer(ctx, server, name, qtype)
+		}
+		if errors.Is(err, zonedns.ErrUnknownServer) || errors.Is(err, zonedns.ErrUnknownUpstream) {
 			return nil, caddy.APIError{HTTPStatus: http.StatusNotFound, Err: err}
 		}
 		return ans, err
 	}
 	return app.Lookup(ctx, name, qtype)
+}
+
+// CertWatch is /ozone/certwatch: what the certwatch app watches, and
+// its reloads since the agent started.
+type CertWatch struct {
+	Files int `json:"files"` // the paths it watches
+	certwatch.Status
+}
+
+// certWatch answers 404 when the running config has no certwatch app (no
+// certificate loaded): nothing to report.
+func certWatch(*http.Request) (any, error) {
+	app, err := caddy.ActiveContext().AppIfConfigured("certwatch")
+	if err != nil {
+		return nil, caddy.APIError{HTTPStatus: http.StatusNotFound, Err: errors.New("this agent watches no certificates")}
+	}
+	return CertWatch{Files: len(app.(*certwatch.App).Paths), Status: certwatch.CurrentStatus()}, nil
 }
 
 // DialResult is the outcome of /ozone/dial.

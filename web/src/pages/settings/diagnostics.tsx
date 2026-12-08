@@ -60,7 +60,7 @@ const RESULTS: Record<string, { label: string; bad?: boolean }> = {
 /** /settings/diagnostics */
 export function DiagnosticsPage() {
   const live = useLive()
-  const { data, error, loading, reload } = useLoad<Diagnostics>(() => api.diagnostics(), [], TOPICS)
+  const { data, error, loading, reload } = useLoad<Diagnostics>('diagnostics', () => api.diagnostics(), [], TOPICS)
   useEffect(() => {
     const t = window.setInterval(reload, POLL_MS)
     return () => window.clearInterval(t)

@@ -3,6 +3,32 @@
 Every deviation from PLAN.md, and every choice the plan leaves open, with
 the reason. Newest first.
 
+## 2026-12-08: status asks, memory limits
+
+- **A DNS server's upstreams are asked a real query**, each on its own
+  and over its own protocol (`/ozone/lookup?server=S&upstream=udp://…`,
+  zonedns's `LookupUpstream`), instead of opening a TCP connection: that
+  reported a UDP-only server as down and one refusing the agent as fine.
+  The question is the SOA of the server's first name (a server for private
+  names may refuse others) or, for a default, the root's NS. NOERROR and
+  NXDOMAIN pass; SERVFAIL and REFUSED, which make the agent move on, fail.
+  The upstreams' health (which orders real queries) is left alone.
+- **Status also checks the database** (opened read-only at this build's
+  schema, `PRAGMA quick_check`), **the web UI** (`/api/session` where it
+  listens; not checked without a `ui` section) **and certwatch** (its last
+  reload, and the error keeping a renewal from being served, kept in the
+  process since a reload that works replaces the app). The first two run
+  even when the agent is down.
+- **`GOMEMLIMIT` is set by the services**, 256MiB for the agent and 96MiB
+  for the UI, overridable in `/etc/conf.d` or a systemd drop-in. Caddy's
+  `run` already sets one through automemlimit, but to 90% of the
+  container's cgroup limit (the host's memory when it can't read one),
+  for the agent alone: with the UI in the same 512 MiB container, the two
+  could together aim past it. Setting the variable makes automemlimit
+  step aside. A ratio (`AUTOMEMLIMIT`) would follow the container's size,
+  but only for the agent: `ozone ui` isn't Caddy's `run` and has no
+  automemlimit.
+
 ## 2026-12-08: hardening: placeholders, missing certificates, changes, logins, backups
 
 - **No brace in any value rendered into the Caddy config.** Caddy replaces

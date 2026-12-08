@@ -30,7 +30,7 @@ function aliasURL(alias: string, https: boolean) {
 
 /** /sites: every site, searched by name or upstream. */
 export function Sites() {
-  const { data, error, loading, reload } = useLoad(() => api.sites(), [], READS.sites)
+  const { data, error, loading, reload } = useLoad('sites', () => api.sites(), [], READS.sites)
   const [q, setQ] = useState('')
   const snack = useSnack()
   const confirm = useConfirm()

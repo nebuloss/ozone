@@ -11,7 +11,7 @@ import { Link } from '../../router'
  */
 
 function useConfig() {
-  return useLoad<ConfigView>(() => api.config(), [], READS.config)
+  return useLoad<ConfigView>('config', () => api.config(), [], READS.config)
 }
 
 function OriginChip({ origin }: { origin: Origin }) {

@@ -21,6 +21,9 @@ rc_ulimit="-n $(ulimit -Hn)"
 # Caddy's autosaved config and storage.
 export XDG_CONFIG_HOME=/var/lib/ozone/config
 export XDG_DATA_HOME=/var/lib/ozone/data
+# The Go runtime's soft memory limit (see ozone.service for the why).
+# Change it in /etc/conf.d/ozone: GOMEMLIMIT=384MiB
+export GOMEMLIMIT="${GOMEMLIMIT:-256MiB}"
 # Caddy logs to stderr: into syslog, as the journal has it under systemd.
 output_logger="logger -t ozone -p daemon.info"
 error_logger="logger -t ozone -p daemon.notice"

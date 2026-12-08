@@ -97,7 +97,7 @@ export function CertPicker({
     const t = window.setTimeout(() => setDebounced(name.trim().toLowerCase()), 250)
     return () => window.clearTimeout(t)
   }, [name])
-  const { data, error } = useLoad<Cert[]>(() => api.certificates(debounced.includes('.') ? debounced : undefined), [debounced])
+  const { data, error } = useLoad<Cert[]>('certificates-for', () => api.certificates(debounced.includes('.') ? debounced : undefined), [debounced])
 
   const option = (key: string, checked: boolean, body: JSX.Element, unusable = false) => (
     <label

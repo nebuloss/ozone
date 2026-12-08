@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nebuloss/ozone/internal/agentcfg"
@@ -24,7 +25,8 @@ import (
 const (
 	streamKeepalive = 15 * time.Second
 	// A stream ends after this long and the tab reconnects, so the session
-	// is checked again: a stream outliving its session would leak notices.
+	// is checked again: one whose session expired idle ends here. Logout
+	// and a new password end it at once (session.ended).
 	streamLife = 30 * time.Minute
 	// How long one read of the agent's log waits for something new.
 	logWait = 25 * time.Second
@@ -50,7 +52,7 @@ func (s *Server) Run(ctx context.Context) {
 }
 
 // events is the stream: GET /api/events?topics=sites,checks.
-func (s *Server) events(w http.ResponseWriter, r *http.Request, _ *session) {
+func (s *Server) events(w http.ResponseWriter, r *http.Request, se *session) {
 	var topics []live.Topic
 	for _, t := range strings.Split(r.URL.Query().Get("topics"), ",") {
 		if t != "" && s.hub.Known(live.Topic(t)) {
@@ -81,6 +83,10 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, _ *session) {
 		case <-r.Context().Done():
 			return
 		case <-life.C:
+			return
+		case <-se.ended:
+			// Signed out, or the password changed: the tab reconnects,
+			// gets 401 and shows the login page.
 			return
 		case <-keepalive.C:
 			_, err = fmt.Fprint(w, ": keepalive\n\n")
@@ -149,33 +155,68 @@ func (s *Server) followLogs(ctx context.Context) {
 
 // watchFiles notices config.yaml or the database changing from anywhere
 // else: an edit by hand, `ozone import`, `ozone passwd` (which ends every
-// session). The UI's own changes are seen too, which costs a notice.
+// session). The UI's own writes are left out (ownWrite): a change has
+// already told the tabs and run the checks, and seeing it again 2 s later
+// would run them twice.
 func (s *Server) watchFiles(ctx context.Context) {
-	stamp := func(paths ...string) string {
-		var b strings.Builder
-		for _, p := range paths {
-			if st, err := os.Stat(p); err == nil {
-				fmt.Fprintf(&b, "%d:%d;", st.ModTime().UnixNano(), st.Size())
-			} else {
-				b.WriteString("-;")
-			}
-		}
-		return b.String()
-	}
-	db := s.cfg.Store.Path()
-	file, data := stamp(s.cfg.ConfigPath), stamp(db, db+"-wal")
-	for sleep(ctx, filePoll) {
-		f, d := stamp(s.cfg.ConfigPath), stamp(db, db+"-wal")
-		if f == file && d == data {
+	s.files.mu.Lock()
+	s.files.config, s.files.data = stamp(s.cfg.ConfigPath), s.dataStamp()
+	s.files.mu.Unlock()
+	for sleep(ctx, s.files.poll) {
+		s.files.mu.Lock()
+		f, d := stamp(s.cfg.ConfigPath), s.dataStamp()
+		fileMoved, dataMoved := f != s.files.config, d != s.files.data
+		s.files.config, s.files.data = f, d
+		s.files.mu.Unlock()
+		if !fileMoved && !dataMoved {
 			continue
 		}
-		if d != data {
+		if dataMoved {
 			s.accountChanged(ctx)
 		}
-		file, data = f, d
 		s.hub.Changed(live.Config, live.Sites, live.Certificates)
 		s.checks.invalidate()
 	}
+}
+
+// fileStamps is what watchFiles last saw of config.yaml and the database.
+type fileStamps struct {
+	poll         time.Duration // filePoll, shorter in tests
+	mu           sync.Mutex
+	config, data string
+}
+
+// stamp is the files' modification times and sizes, in one string.
+func stamp(paths ...string) string {
+	var b strings.Builder
+	for _, p := range paths {
+		if st, err := os.Stat(p); err == nil {
+			fmt.Fprintf(&b, "%d:%d;", st.ModTime().UnixNano(), st.Size())
+		} else {
+			b.WriteString("-;")
+		}
+	}
+	return b.String()
+}
+
+// dataStamp is the database's stamp: the file, and its WAL, which every
+// commit grows.
+func (s *Server) dataStamp() string {
+	db := s.cfg.Store.Path()
+	return stamp(db, db+"-wal")
+}
+
+// ownWrite runs write, a write of the UI's own to the database, and takes
+// the database's stamp after it, so watchFiles doesn't take it for a
+// change made elsewhere. watchFiles takes the same lock, so it can't look
+// between the write and the stamp. Another process writing in that window
+// (a few milliseconds) is missed until the database changes again.
+func (s *Server) ownWrite(write func() error) error {
+	s.files.mu.Lock()
+	defer s.files.mu.Unlock()
+	err := write()
+	s.files.data = s.dataStamp()
+	return err
 }
 
 // keepChecking runs the checks again whenever the report is stale and a

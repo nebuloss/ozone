@@ -246,7 +246,11 @@ check "srv: only the dead upstream" expect_out "1 problem(s)" oz status srv
 check "  which is down.stage.test" expect_out "FAIL down.stage.test: upstream 127.0.0.1:9001 unreachable" oz status srv
 check "  certificate read from the agent" expect_out "ok   app.stage.test: certificate srv valid until $(cert_day srv)" oz status srv
 check "adm: only the dead private DNS server" expect_out "1 problem(s)" oz status adm
-check "  the DNS server srv is reachable" expect_out "ok   server 127.0.0.2 127.0.0.2:53 reachable" oz status adm
+check "  the DNS server srv answers a real query" expect_out "ok   server 127.0.0.2 udp://127.0.0.2:53 answers NOERROR for stage.test SOA" oz status adm
+check "  the dead one doesn't" expect_out "FAIL server 127.0.0.1:5399 udp://127.0.0.1:5399 doesn't answer private.test SOA" oz status adm
+check "  the database is sound" expect_out "ok   database: $T/srv.db, schema" oz status srv
+check "  no ui section: the web UI isn't checked" expect_out "     web UI: no ui section in config.yaml: not checked" oz status srv
+check "  certwatch watches the certificate's files" expect_out "ok   certwatch: watching 2 file(s), no renewal since the agent started" oz status srv
 
 step "a change on srv"
 check "new.stage.test doesn't exist yet, through adm" expect_dns 127.0.0.4 new.stage.test "NXDOMAIN "
@@ -423,6 +427,7 @@ new_day=$(cert_day srv)
 check "srv's certificate files replaced ($old_day -> $new_day)" test "$old_day" != "$new_day"
 check "certwatch reloads, the new certificate is served" retry 30 expect_out "ok   app.stage.test: certificate srv valid until $new_day" oz status srv
 check "  verified by a client trusting only the new one" https app.stage.test 127.0.0.2 "hello from upstream" srv
+check "  status counts the reload" expect_out "reload(s) after a renewal, the last at" oz status srv
 
 step "restart"
 kill "$srv_pid"

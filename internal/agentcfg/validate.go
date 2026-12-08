@@ -50,6 +50,11 @@ func (c *Config) Validate() error {
 				bad("ui allow %q is not an address or a CIDR", a)
 			}
 		}
+		for _, a := range c.UI.TrustedProxies {
+			if !validPrefix(a) {
+				bad("ui trusted_proxies %q is not an address or a CIDR", a)
+			}
+		}
 	}
 	certs := map[string]bool{}
 	for i, x := range c.Certificates {

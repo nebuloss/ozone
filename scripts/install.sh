@@ -11,7 +11,9 @@
 # "Rolling back"). Nothing else is written unless --systemd or --openrc is
 # given. The services are restarted only when something changed: the same
 # release installed again (builds are reproducible: the same bytes) with
-# the same units leaves them running.
+# the same units leaves them running. The units' settings an admin
+# overrides (GOMEMLIMIT: /etc/conf.d/ozone, or a systemd drop-in) are
+# never touched.
 #
 # Environment:
 #   OZONE_VERSION   tag to install, e.g. v0.1.0     (default: latest release)
@@ -46,7 +48,10 @@ CERT_GROUP=""
 
 TMP=""
 cleanup() { if [ -n "$TMP" ]; then rm -rf "$TMP"; fi; }
-trap cleanup EXIT INT TERM
+# A trap on INT alone would remove TMP and carry on with the next command:
+# exit instead, which runs the EXIT trap.
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -73,7 +78,12 @@ while [ $# -gt 0 ]; do
 		PREFIX="$1"
 		;;
 	-h | --help)
-		sed -n '3,35p' "$0" | sed 's/^# \{0,1\}//'
+		# Piped from curl, $0 is the shell, not this file.
+		if [ -f "$0" ]; then
+			sed -n '3,/^set -eu$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
+		else
+			say "see the comments at the top of https://github.com/nebuloss/ozone/blob/main/scripts/install.sh"
+		fi
 		exit 0
 		;;
 	*) die "unknown option: $1 (try --help)" ;;
@@ -133,6 +143,15 @@ fi
 need curl
 need tar
 need sha256sum
+# Before anything is written: a missing init system would otherwise stop
+# the script with the new binary installed and no service using it.
+if [ "$WITH_OPENRC" -eq 1 ]; then
+	need rc-service
+	need rc-update
+fi
+if [ "$WITH_SYSTEMD" -eq 1 ]; then
+	need systemctl
+fi
 
 case "$(uname -s)" in
 Linux) os=linux ;;
@@ -171,12 +190,18 @@ for b in $BINARIES; do
 	fi
 	# The binary being replaced, to go back to (with the database's
 	# .pre-v copy when the upgrade migrated it).
+	kept=""
 	if $SUDO test -f "$dest"; then
 		$SUDO cp -p "$dest" "$dest.prev"
+		kept=" (the previous one is $dest.prev)"
 	fi
-	$SUDO install -m 0755 "$TMP/$name/$b" "$dest"
+	# Written beside it, then renamed over it: the running agent's binary
+	# is never opened for writing (BusyBox's install may, and fail with
+	# "text file busy"), and the agent never sees half a file.
+	$SUDO install -m 0755 "$TMP/$name/$b" "$dest.new"
+	$SUDO mv -f "$dest.new" "$dest"
 	CHANGED=1
-	say "installed ozone $VERSION into $PREFIX/bin (the previous one is $dest.prev)"
+	say "installed ozone $VERSION into $PREFIX/bin$kept"
 done
 
 # put SRC DEST: copy SRC to DEST unless DEST already holds exactly that.
@@ -231,10 +256,9 @@ next_steps() {
 }
 
 if [ "$WITH_OPENRC" -eq 1 ]; then
-	need rc-service
-	need rc-update
 	setup_user_and_dirs
 	for svc in "$SERVICE" "$SERVICE-ui"; do
+		[ -f "$TMP/$name/deploy/openrc/$svc" ] || die "release $VERSION has no OpenRC script $svc (too old for --openrc)"
 		sed "s#/usr/local/bin/#$PREFIX/bin/#g" "$TMP/$name/deploy/openrc/$svc" >"$TMP/$svc.initd"
 		put "$TMP/$svc.initd" "/etc/init.d/$svc"
 		$SUDO chmod 0755 "/etc/init.d/$svc"
@@ -253,9 +277,11 @@ if [ "$WITH_OPENRC" -eq 1 ]; then
 		say "both services read the certificates through group $CERT_GROUP"
 	fi
 	if [ "$CHANGED" -eq 1 ]; then
-		$SUDO rc-service "$SERVICE" restart >/dev/null
+		$SUDO rc-service "$SERVICE" restart >/dev/null ||
+			die "$SERVICE didn't start: rc-service $SERVICE status, and its log in syslog (tag $SERVICE)"
 		if $SUDO test -f /etc/ozone/config.yaml; then
-			$SUDO rc-service "$SERVICE-ui" restart >/dev/null
+			$SUDO rc-service "$SERVICE-ui" restart >/dev/null ||
+				die "$SERVICE-ui didn't start: rc-service $SERVICE-ui status, and its log in syslog (tag $SERVICE-ui)"
 		fi
 		say "$SERVICE and $SERVICE-ui added to the default runlevel and (re)started"
 	else
@@ -270,7 +296,6 @@ if [ "$WITH_OPENRC" -eq 1 ]; then
 fi
 
 if [ "$WITH_SYSTEMD" -eq 1 ]; then
-	need systemctl
 	setup_user_and_dirs
 	sed "s#/usr/local/bin/#$PREFIX/bin/#g" "$TMP/$name/deploy/$SERVICE.service" >"$TMP/unit"
 	put "$TMP/unit" "$UNIT"
@@ -291,9 +316,11 @@ if [ "$WITH_SYSTEMD" -eq 1 ]; then
 	$SUDO systemctl daemon-reload
 	$SUDO systemctl enable "$SERVICE.service" "$SERVICE-ui.service" >/dev/null
 	if [ "$CHANGED" -eq 1 ]; then
-		$SUDO systemctl restart "$SERVICE.service"
+		$SUDO systemctl restart "$SERVICE.service" ||
+			die "$SERVICE.service didn't start: journalctl -u $SERVICE"
 		# Skipped by systemd until config.yaml exists.
-		$SUDO systemctl restart "$SERVICE-ui.service"
+		$SUDO systemctl restart "$SERVICE-ui.service" ||
+			die "$SERVICE-ui.service didn't start: journalctl -u $SERVICE-ui"
 		say "$SERVICE.service and $SERVICE-ui.service enabled and (re)started"
 	else
 		# Started if they were stopped, left alone if running.

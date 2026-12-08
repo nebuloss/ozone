@@ -40,7 +40,7 @@ function GroupCard({ g }: { g: Group }) {
 
 /** The last report at once, and each new one as the agent runs it. */
 function useOverview() {
-  return useLoad<OverviewData>(() => api.overview(), [], READS.overview)
+  return useLoad<OverviewData>('overview', () => api.overview(), [], READS.overview)
 }
 
 export function Overview() {

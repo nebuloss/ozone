@@ -45,6 +45,16 @@ RestartSec=2s
 # it, and /etc/ozone.
 Environment=XDG_CONFIG_HOME=/var/lib/ozone/config
 Environment=XDG_DATA_HOME=/var/lib/ozone/data
+# The Go runtime's soft memory limit: near it, the garbage collector runs
+# harder instead of letting the heap grow. Set here because Caddy's own
+# (90% of the container's cgroup limit) leaves nothing for ozone-ui next
+# to it, and falls back to the host's whole memory when the container's
+# limit can't be read. 256MiB + ozone-ui's 96MiB fit a 512 MiB container
+# with room for the rest. It is not a cap: past it the agent keeps going.
+# To change it: systemctl edit ozone, then
+#   [Service]
+#   Environment=GOMEMLIMIT=384MiB
+Environment=GOMEMLIMIT=256MiB
 StateDirectory=ozone
 StateDirectoryMode=0700
 

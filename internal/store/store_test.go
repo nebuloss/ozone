@@ -465,3 +465,41 @@ func TestMigrationShortNameToAlias(t *testing.T) {
 		t.Fatalf("sites: %+v", d.Sites)
 	}
 }
+
+func TestQuickCheck(t *testing.T) {
+	s, path := open(t)
+	if err := s.QuickCheck(context.Background()); err != nil {
+		t.Fatalf("new database: %v", err)
+	}
+	s.Close() // the last connection: the WAL goes into the file
+	r, err := OpenReadOnly(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.QuickCheck(context.Background()); err != nil {
+		t.Errorf("read-only: %v", err)
+	}
+	r.Close()
+
+	// A b-tree page overwritten: the schema still reads, the check
+	// doesn't pass.
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := f.Stat(); st.Size() < 4*4096 {
+		t.Fatalf("database of %d bytes: too small to damage a page", st.Size())
+	}
+	if _, err := f.WriteAt([]byte(strings.Repeat("\xff", 64)), 2*4096); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	r, err = OpenReadOnly(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := r.QuickCheck(context.Background()); err == nil {
+		t.Error("a damaged page passed")
+	}
+}

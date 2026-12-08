@@ -15,6 +15,9 @@ Group=ozone
 # ui.listen sets it explicitly (e.g. 0.0.0.0:2080 while moving to the name).
 # Restart this unit after changing the ui section.
 ExecStart=/usr/local/bin/ozone ui
+# The Go runtime's soft memory limit (see ozone.service). To change it:
+# systemctl edit ozone-ui, then [Service] Environment=GOMEMLIMIT=128MiB.
+Environment=GOMEMLIMIT=96MiB
 Restart=on-failure
 RestartSec=2s
 

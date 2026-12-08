@@ -68,6 +68,9 @@ export type Group = {
   checks: { state: CheckState; detail: string }[]
 }
 
+/** One site as its page reads it: the zones its names may be under, and its checks from the agent's last report (null before the first). */
+export type SiteDetail = Site & { zones: string[]; checks: Group | null; checked_at?: string }
+
 export type Overview = {
   version: string
   problems: number
@@ -268,7 +271,8 @@ export const api = {
   apply: () => request<void>('POST', '/api/apply'),
 
   sites: () => request<{ zones: string[]; sites: Site[] }>('GET', '/api/sites'),
-  site: (name: string) => request<Site>('GET', `/api/sites/${enc(name)}`),
+  /** One site, with what its page shows besides: the zones, and its last checks. */
+  site: (name: string) => request<SiteDetail>('GET', `/api/sites/${enc(name)}`),
   createSite: (s: SiteInput) => request<Site>('POST', '/api/sites', s),
   updateSite: (name: string, s: SiteInput) => request<Site>('PUT', `/api/sites/${enc(name)}`, s),
   deleteSite: (name: string) => request<void>('DELETE', `/api/sites/${enc(name)}`),

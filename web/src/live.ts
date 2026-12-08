@@ -19,6 +19,8 @@ export const READS = {
   overview: ['checks', 'sites', 'certificates', 'config'],
   checks: ['checks'],
   sites: ['sites', 'certificates', 'config'],
+  /** A site's page: the site, the zones (config) and its checks. */
+  site: ['sites', 'certificates', 'config', 'checks'],
   certificates: ['certificates', 'sites', 'config'],
   dns: ['config', 'sites'],
   config: ['config', 'sites', 'certificates'],

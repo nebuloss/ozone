@@ -23,7 +23,7 @@ func init() {
 		"Validates the configuration, renders it and loads it through the local admin endpoint. Caddy applies it whole or keeps the running config.",
 		func(ctx context.Context, path string) error { return agentcmd.Apply(ctx, path, os.Stdout) })
 	register("status", "Check what the agent serves",
-		"Checks, through the local admin endpoint, that the running config is the configuration's, that each site's name resolves to the agent, the certificate it serves and its expiry, and that upstreams and DNS servers are reachable. Exits 1 on any problem.",
+		"Checks that the database opens and passes SQLite's quick_check, that the web UI answers where it listens, and, through the local admin endpoint, that the running config is the configuration's, that each site's name resolves to the agent, the certificate it serves and its expiry, that upstreams are reachable, that each DNS server's upstreams answer a real query, and that certwatch's last reload worked. Exits 1 on any problem.",
 		func(ctx context.Context, path string) error {
 			n, err := agentcmd.Status(ctx, path, os.Stdout, time.Now())
 			if err == nil && n > 0 {

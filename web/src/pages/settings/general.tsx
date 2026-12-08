@@ -8,7 +8,7 @@ import { isCIDR } from '../../validate'
  * load balancers it trusts with a PROXY header, and the account.
  */
 export function GeneralPage({ session }: { session: Session }) {
-  const loaded = useLoad(() => api.settings(), [], READS.config)
+  const loaded = useLoad('settings', () => api.settings(), [], READS.config)
   const { form, set, dirty, seeded, busy, error, discard, formProps } = useEditForm({
     source: loaded,
     pick: (d) => ({ proxy_protocol: d.proxy_protocol }),

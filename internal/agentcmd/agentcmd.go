@@ -111,6 +111,11 @@ type Answer struct {
 	// Rejected: asked directly, the server answered with an address in
 	// its reject list.
 	Rejected bool `json:"rejected,omitempty"`
+	// When one upstream was asked: which, how long it took, and why it
+	// gave no answer (Rcode is then empty).
+	Upstream string `json:"upstream,omitempty"`
+	Ms       int64  `json:"ms,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 // ErrUnknownServer is a DNS server the running agent doesn't have.
@@ -166,11 +171,6 @@ type LogPage struct {
 	Last    uint64     `json:"last"` // the newest Seq in the agent's ring (0 if empty)
 }
 
-// logsClient long-polls /ozone/logs. The admin client's 30s timeout would
-// cut a 30s wait short, so each call gets its own deadline instead; the
-// transport is shared so repeated polls reuse their connection.
-var logsClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
-
 // LogQuery says which of the agent's log entries Logs asks for.
 type LogQuery struct {
 	After uint64 // only entries after this Seq
@@ -187,7 +187,10 @@ type LogQuery struct {
 func Logs(ctx context.Context, c *agentcfg.Config, q LogQuery) (*LogPage, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.Wait+5*time.Second)
 	defer cancel()
-	a := &admin{base: "http://" + c.AdminListen, client: logsClient}
+	// The admin client's 30s timeout would cut a 30s wait short, so each
+	// call has its own deadline instead; the transport is the agent's
+	// shared one, so repeated polls reuse their connection.
+	a := &admin{base: "http://" + c.AdminListen, client: &http.Client{Transport: transportFor(c.AdminListen)}}
 	v := url.Values{"after": {strconv.FormatUint(q.After, 10)}}
 	if q.Tail > 0 {
 		v.Set("tail", strconv.Itoa(q.Tail))

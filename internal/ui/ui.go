@@ -87,8 +87,12 @@ type Server struct {
 	checks *checker
 	hub    *live.Hub
 	mux    *http.ServeMux
-	mu     sync.Mutex // one change at a time
-	seen   seen       // when each notice was first worked out
+	// proxies are the peers whose forwarding headers are believed:
+	// loopback and ui.trusted_proxies, as config.yaml said at start.
+	proxies proxies
+	mu      sync.Mutex // one change at a time
+	seen    seen       // when each notice was first worked out
+	files   fileStamps // what the file watch last saw
 
 	// hash is the account's password hash as this process last knew it:
 	// when the database's differs (`ozone passwd` ran), every session ends.
@@ -107,13 +111,20 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	s := &Server{cfg: cfg, sessions: newSessions(), web: cfg.Web, hub: live.New()}
+	s := &Server{cfg: cfg, sessions: newSessions(), web: cfg.Web, hub: live.New(), files: fileStamps{poll: filePoll}}
 	if s.web == nil {
 		s.web, _ = fs.Sub(webdist, "webdist")
 	}
 	if index, err := fs.ReadFile(s.web, "index.html"); err == nil {
 		if m := moduleScript.FindSubmatch(index); m != nil {
 			s.build = string(m[1])
+		}
+	}
+	if f, err := agentcfg.LoadFile(cfg.ConfigPath); err == nil && f.UI != nil {
+		var skipped []string
+		s.proxies, skipped = parseProxies(f.UI.TrustedProxies)
+		for _, x := range skipped {
+			cfg.Logger.Warn("ui.trusted_proxies: not an address or a CIDR, skipped", "entry", x)
 		}
 	}
 	if a, err := cfg.Store.Admin(context.Background()); err == nil {
@@ -212,9 +223,14 @@ func (s *Server) frontend(w http.ResponseWriter, r *http.Request) {
 			if ct := mime.TypeByExtension(path.Ext(name)); ct != "" {
 				w.Header().Set("Content-Type", ct)
 			}
-			// Vite names assets by content hash: they never change.
+			// Vite names assets by content hash: they never change. The
+			// build's other files (theme.js, favicon.svg) keep their names
+			// across releases: an hour, so a page load doesn't ask for
+			// them again, and a new release shows within the hour.
 			if strings.HasPrefix(name, "assets/") {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else {
+				w.Header().Set("Cache-Control", "public, max-age=3600")
 			}
 			w.Write(b)
 			return
@@ -250,6 +266,9 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {
+	if cl, ok := w.(*changeLog); ok {
+		cl.err = msg
+	}
 	writeJSON(w, status, apiError{Error: msg})
 }
 
@@ -281,7 +300,10 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 
 type handler func(w http.ResponseWriter, r *http.Request, se *session)
 
-// authed requires a session, and the CSRF header on every change.
+// authed requires a session, and the CSRF header on every change. A
+// change the UI doesn't make is logged with who asked and why it wasn't
+// made, whichever step refused it: the browser's banner is otherwise the
+// only trace of it.
 func (s *Server) authed(h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		se := s.sessions.get(r)
@@ -289,12 +311,58 @@ func (s *Server) authed(h handler) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "not logged in")
 			return
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && !validCSRF(se, r) {
-			writeError(w, http.StatusForbidden, "bad or missing CSRF token; reload the page")
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			h(w, r, se)
 			return
 		}
-		h(w, r, se)
+		cl := &changeLog{ResponseWriter: w}
+		if validCSRF(se, r) {
+			h(cl, r, se)
+		} else {
+			writeError(cl, http.StatusForbidden, "bad or missing CSRF token; reload the page")
+		}
+		if cl.status >= 400 {
+			msg := "change refused"
+			if cl.status >= 500 {
+				msg = "change failed"
+			}
+			s.cfg.Logger.Warn(msg, "user", se.user, "action", action(r), "status", cl.status, "err", cl.err)
+		}
 	}
+}
+
+// changeLog is a change's answer as the log wants it: its status, and
+// the error writeError sent.
+type changeLog struct {
+	http.ResponseWriter
+	status int
+	err    string
+}
+
+func (c *changeLog) WriteHeader(code int) {
+	if c.status == 0 {
+		c.status = code
+	}
+	c.ResponseWriter.WriteHeader(code)
+}
+
+func (c *changeLog) Write(b []byte) (int, error) {
+	if c.status == 0 {
+		c.status = http.StatusOK
+	}
+	return c.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController reach the connection.
+func (c *changeLog) Unwrap() http.ResponseWriter { return c.ResponseWriter }
+
+// action is what a request asks, for the log: PUT /api/sites/app.example.org.
+func action(r *http.Request) string { return r.Method + " " + r.URL.Path }
+
+// logChange logs a change made, one line: msg, who, the request, and
+// what was saved or removed (args).
+func (s *Server) logChange(r *http.Request, se *session, msg string, args ...any) {
+	s.cfg.Logger.Info(msg, append([]any{"user", se.user, "action", action(r)}, args...)...)
 }
 
 // --- the configuration
@@ -411,7 +479,7 @@ func (s *Server) change(ctx context.Context, edit func(tx *store.Tx) error, chec
 		s.restore(ctx)
 		return nil, fmt.Errorf("the change couldn't be applied, nothing was changed: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.ownWrite(tx.Commit); err != nil {
 		// The agent runs c, which the database doesn't hold: put back
 		// what it does hold.
 		s.restore(ctx)
@@ -494,18 +562,25 @@ func addOrUpdate(r *http.Request, add func() (int64, error), update func(id int6
 }
 
 // deleteByID removes the item the path's id names with del (a DNS
-// server, a group, a record), logs msg and answers 204.
-func (s *Server) deleteByID(w http.ResponseWriter, r *http.Request, se *session, msg string, del func(tx *store.Tx, ctx context.Context, id int64) error) {
+// server, a group, a record), logs msg with what name says it was, and
+// answers 204.
+func (s *Server) deleteByID(w http.ResponseWriter, r *http.Request, se *session, msg string, name func(d *store.Data, id int64) string, del func(tx *store.Tx, ctx context.Context, id int64) error) {
+	var was string
 	if _, ok := s.commit(w, r, func(tx *store.Tx) error {
 		id, err := pathID(r)
 		if err != nil {
 			return err
 		}
+		d, err := tx.Data(r.Context())
+		if err != nil {
+			return err
+		}
+		was = name(d, id)
 		return del(tx, r.Context(), id)
 	}, nil); !ok {
 		return
 	}
-	s.cfg.Logger.Info(msg, "user", se.user, "id", r.PathValue("id"))
+	s.logChange(r, se, msg, "id", r.PathValue("id"), "name", was)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -526,6 +601,6 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, se *session) {
 		return
 	}
 	s.checks.invalidate()
-	s.cfg.Logger.Info("configuration applied", "user", se.user)
+	s.logChange(r, se, "configuration applied", "sites", len(c.Sites))
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -240,8 +240,14 @@ func (r *resolver) forward(ctx context.Context, req *dns.Msg, name string) (*dns
 // fromUpstream adapts an upstream answer to the client's request: the
 // client's ID and question, recursion flags, and EDNS only if the client
 // used it. The upstream's own EDNS options are dropped.
+//
+// It changes up in place rather than copying it: up is always the
+// caller's own, either fresh from the exchange (the cache stored a copy
+// of it) or the copy the cache's lookup made. Copying again cost a deep
+// copy of every record on each answer, cached ones included.
 func (r *resolver) fromUpstream(req, up *dns.Msg) *dns.Msg {
-	resp := cloneMsg(up)
+	resp := up
+	resp.Data = nil
 	resp.ID = req.ID
 	resp.Question = req.Question
 	resp.Response = true

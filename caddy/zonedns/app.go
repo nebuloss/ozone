@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -419,6 +420,11 @@ type Answer struct {
 	// Rejected is set by LookupServer when the answer has an address in
 	// the server's reject list (Result is then "rejected").
 	Rejected bool `json:"rejected,omitempty"`
+	// Set by LookupUpstream: the upstream asked, how long it took, and
+	// why it gave no answer (Rcode is then empty).
+	Upstream string `json:"upstream,omitempty"`
+	Ms       int64  `json:"ms,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 // ErrUnknownServer is LookupServer asked for a server the app doesn't
@@ -448,6 +454,55 @@ func (a *App) LookupServer(ctx context.Context, server, name string, qtype uint1
 	resp, err := ask(ctx, a.resolver.exchanger, s, req)
 	if err != nil {
 		out.Rcode, out.Result = dnsutil.RcodeToString(dns.RcodeServerFailure), resultUpstream
+		return out, nil
+	}
+	out.Rcode, out.Result = dnsutil.RcodeToString(resp.Rcode), resultForwarded
+	if s.rejects(resp) {
+		out.Rejected, out.Result = true, resultRejected
+	}
+	for _, rr := range resp.Answer {
+		if dns.RRToType(rr) == qtype {
+			out.Values = append(out.Values, rr.Data().String())
+		}
+	}
+	return out, nil
+}
+
+// ErrUnknownUpstream is LookupUpstream asked for an upstream the server
+// doesn't have.
+var ErrUnknownUpstream = errors.New("no such upstream")
+
+// LookupUpstream asks one upstream of one DNS server, named as
+// proto://host:port (udp://10.0.0.1:53, tls://1.1.1.1:853), over its own
+// protocol and kept connections: the check of that one upstream, where
+// LookupServer stops at the first that answers. Every answer is returned
+// as it is, SERVFAIL and REFUSED included; an upstream that gives none
+// has Error set and no Rcode. Its health, which orders the upstreams of
+// real queries, is left alone.
+func (a *App) LookupUpstream(ctx context.Context, server, upstreamURL, name string, qtype uint16) (Answer, error) {
+	if a.resolver == nil {
+		return Answer{}, errors.New("zonedns is not provisioned")
+	}
+	s := a.resolver.servers.byName(server)
+	if s == nil {
+		return Answer{}, fmt.Errorf("%w: %q", ErrUnknownServer, server)
+	}
+	i := slices.IndexFunc(s.upstreams, func(u upstream) bool { return u.String() == upstreamURL })
+	if i < 0 {
+		return Answer{}, fmt.Errorf("%w: server %q has no upstream %s", ErrUnknownUpstream, server, upstreamURL)
+	}
+	u := s.upstreams[i]
+	req := dnsutil.SetQuestion(new(dns.Msg), dnsutil.Fqdn(name), qtype)
+	if req == nil {
+		return Answer{}, fmt.Errorf("unknown type %d", qtype)
+	}
+	req.RecursionDesired = true
+	out := Answer{Server: s.name, Upstream: u.String(), Values: []string{}}
+	start := time.Now()
+	resp, err := a.resolver.exchanger.exchange(ctx, u, upstreamQuery(req))
+	out.Ms = time.Since(start).Milliseconds()
+	if err != nil {
+		out.Result, out.Error = resultUpstream, err.Error()
 		return out, nil
 	}
 	out.Rcode, out.Result = dnsutil.RcodeToString(resp.Rcode), resultForwarded

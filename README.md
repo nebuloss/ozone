@@ -48,6 +48,16 @@ them through that group (systemd: a `certs.conf` drop-in; OpenRC: the
 Both also let the agent bind its address before DHCP has given it, so a
 slow lease at boot can't leave it on an old address.
 
+Each service sets the Go runtime's soft memory limit, `GOMEMLIMIT`:
+256MiB for the agent, 96MiB for the web UI, which fits both in a 512 MiB
+container. Near it the garbage collector works harder rather than letting
+the heap grow; it is not a cap. Caddy would otherwise set the agent's to
+90% of the container's limit (nothing left for the UI next to it), and the
+UI would have none. To change one, on OpenRC put `GOMEMLIMIT=384MiB` in
+`/etc/conf.d/ozone` (or `/etc/conf.d/ozone-ui`); on systemd, `systemctl
+edit ozone` and add `Environment=GOMEMLIMIT=384MiB` under `[Service]`.
+Then restart the service. `install.sh` never touches either file.
+
 An agent's configuration has two parts:
 
 - `/etc/ozone/config.yaml`, what provisioning owns: the agent's name and
@@ -66,7 +76,7 @@ too (one example per agent in `deploy/agents/`), then:
 ozone import    # move zones, dns and sites into the database (the file keeps its comments)
 ozone check     # validate the configuration, file and database together
 ozone apply     # load it into the running agent (whole, or not at all)
-ozone status    # served certificate, DNS answers, upstreams and DNS servers
+ozone status    # database, web UI, served certificates, DNS answers, upstreams, DNS servers, certificate reloads
 ozone backup    # a copy of the database (see "Backups and rolling back")
 ```
 
@@ -126,7 +136,10 @@ and:
   to the defaults (private names Cloudflare must not see).
 
 Only answers from defaults are cached. The query log names the server that answered, and
-the DNS page can ask one server directly, from the agent.
+the DNS page can ask one server directly, from the agent. `ozone status`
+asks each upstream of each server a real query, over its own protocol:
+the SOA of the server's first name, or the root's NS for a default. Any
+answer but SERVFAIL or REFUSED counts as working.
 
 ### Zones and records
 
@@ -178,6 +191,26 @@ Where `ozone ui` listens is `ui.listen`, with a default for each stage:
 `ui.allow` (published UI only) lists the clients that may reach it;
 others get 403 before the login page. The Configuration page says when
 the UI still answers directly past the agent.
+
+`ui.trusted_proxies` lists the reverse proxies (addresses or CIDRs) whose
+`X-Forwarded-For` and `X-Forwarded-Proto` the UI believes, besides the
+agent itself on loopback: another agent publishing this one's UI, as
+dmz-adm-agent does for dmz-agent.
+
+```yaml
+ui: {listen: "10.0.60.2:2080", trusted_proxies: [10.0.60.5]}
+```
+
+The client is then the rightmost address of `X-Forwarded-For` that isn't
+a trusted proxy, each with its own login lockout, and the session cookie
+is marked Secure when the proxy was reached over HTTPS. Without it, every
+client looks like the proxy (one lockout for all) and the cookie isn't
+Secure. Headers from any other address are ignored. Restart `ozone-ui`
+after a change.
+
+`ozone ui --log-level debug|info|warn|error` (default info) sets what it
+logs: each change made (who, the request, what was saved or removed) at
+info, each change refused or failed (who, the request, why) at warn.
 
 Each change is checked against the whole configuration (the certificate
 must load and cover the name) and applied at once; if the agent refuses

@@ -81,7 +81,26 @@ type fixture struct {
 	runs    int
 	srv     *Server
 	log     []agentcmd.LogEntry
-	lookups []string // server names asked
+	lookups []string  // server names asked
+	logged  logBuffer // what the UI logged
+}
+
+// logBuffer is the UI's log, written and read from several goroutines.
+type logBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 const password = "correct horse battery"
@@ -157,7 +176,7 @@ func (f *fixture) start() {
 		ConfigPath: f.config,
 		Store:      f.db,
 		Version:    "test",
-		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Logger:     slog.New(slog.NewTextHandler(&f.logged, nil)),
 		Apply: func(_ context.Context, c *agentcfg.Config) error {
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -204,6 +223,8 @@ func (f *fixture) start() {
 		Web: fstest.MapFS{
 			"index.html":    {Data: []byte("<!doctype html><title>ozone</title>")},
 			"assets/app.js": {Data: []byte("console.log(1)")},
+			"theme.js":      {Data: []byte("document.documentElement.dataset.theme = 'dark'")},
+			"favicon.svg":   {Data: []byte("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")},
 		},
 	})
 	if err != nil {
@@ -1066,11 +1087,12 @@ func TestProxyHeadersTrustedFromAgentOnly(t *testing.T) {
 		}
 		return r
 	}
+	var none proxies
 	fwd := map[string]string{"X-Forwarded-For": "10.0.40.5", "X-Forwarded-Proto": "https"}
-	if r := req("127.0.0.1:5000", fwd); clientOf(r) != "10.0.40.5" || !overHTTPS(r) {
+	if r := req("127.0.0.1:5000", fwd); none.clientOf(r) != "10.0.40.5" || !none.overHTTPS(r) {
 		t.Error("headers from the agent ignored")
 	}
-	if r := req("10.0.50.20:5000", fwd); clientOf(r) != "10.0.50.20" || overHTTPS(r) {
+	if r := req("10.0.50.20:5000", fwd); none.clientOf(r) != "10.0.50.20" || none.overHTTPS(r) {
 		t.Error("headers from a direct client trusted")
 	}
 }

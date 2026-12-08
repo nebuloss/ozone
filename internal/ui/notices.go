@@ -81,8 +81,16 @@ func (s *Server) notices(w http.ResponseWriter, r *http.Request, _ *session) {
 		current[out[i].ID] = true
 		out[i].Read = marks[out[i].ID]
 	}
-	if err := s.cfg.Store.ForgetNoticesRead(r.Context(), current); err != nil {
-		s.cfg.Logger.Warn("forget notice marks", "err", err)
+	// Marks are forgotten only when one's notice is gone: a read is not a
+	// write, and the notice bell reads on every change.
+	gone := false
+	for id := range marks {
+		gone = gone || !current[id]
+	}
+	if gone {
+		if err := s.ownWrite(func() error { return s.cfg.Store.ForgetNoticesRead(r.Context(), current) }); err != nil {
+			s.cfg.Logger.Warn("forget notice marks", "err", err)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"notices": out})
 }
@@ -98,7 +106,7 @@ func (s *Server) markNotices(w http.ResponseWriter, r *http.Request, _ *session)
 		writeError(w, http.StatusBadRequest, "name between 1 and 500 notices")
 		return
 	}
-	if err := s.cfg.Store.MarkNotices(r.Context(), in.IDs); err != nil {
+	if err := s.ownWrite(func() error { return s.cfg.Store.MarkNotices(r.Context(), in.IDs) }); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

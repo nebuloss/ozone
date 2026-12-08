@@ -18,7 +18,7 @@ export function Logs({ host }: { host?: string }) {
   const [paused, setPaused] = useState(false)
   // A site's page asks for its own requests: the newest 500 of all hosts
   // may hold none of a quiet site's.
-  const { rows, error, waiting, clearWaiting, updatedAt, refreshing } = useLog(paused, { host })
+  const { rows, error, waiting, waitingMore, clearWaiting, updatedAt, refreshing } = useLog(paused, { host })
   // While paused, the rows on screen stay as they were: new ones are held.
   const [frozen, setFrozen] = useState<LogEntry[] | null>(null)
   const [kind, setKind] = useState<Kind>(host ? 'http' : 'all')
@@ -71,7 +71,7 @@ export function Logs({ host }: { host?: string }) {
           <>
             <Freshness updatedAt={updatedAt} refreshing={refreshing} note={paused ? 'paused' : live ? '' : 'reconnecting'} />
             <TonalButton icon={paused ? 'play' : 'pause'} onClick={() => pause(!paused)}>
-              {paused ? (waiting > 0 ? `Resume (${waiting} new)` : 'Resume') : 'Pause'}
+              {paused ? (waiting > 0 ? `Resume (${waiting}${waitingMore ? '+' : ''} new)` : 'Resume') : 'Pause'}
             </TonalButton>
           </>
         }

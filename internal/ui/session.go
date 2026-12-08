@@ -90,14 +90,14 @@ type credentials struct {
 func (s *Server) startSession(w http.ResponseWriter, r *http.Request, user string) {
 	id, se := s.sessions.create(user)
 	http.SetCookie(w, &http.Cookie{
-		Name: cookieName, Value: id, Path: "/", HttpOnly: true, Secure: overHTTPS(r),
+		Name: cookieName, Value: id, Path: "/", HttpOnly: true, Secure: s.proxies.overHTTPS(r),
 		SameSite: http.SameSiteStrictMode, MaxAge: int(sessionMaxAge / time.Second),
 	})
 	writeJSON(w, http.StatusOK, s.sessionOf(r, se))
 }
 
-func endCookie(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: overHTTPS(r)})
+func (s *Server) endCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: s.proxies.overHTTPS(r)})
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -105,7 +105,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	client := clientOf(r)
+	client := s.proxies.clientOf(r)
 	if err := s.sessions.begin(client); err != nil {
 		writeError(w, http.StatusTooManyRequests, err.Error())
 		return
@@ -142,9 +142,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	s.startSession(w, r, a.User)
 }
 
-func (s *Server) logout(w http.ResponseWriter, r *http.Request, _ *session) {
+func (s *Server) logout(w http.ResponseWriter, r *http.Request, se *session) {
 	s.sessions.delete(r)
-	endCookie(w, r)
+	s.cfg.Logger.Info("logout", "user", se.user, "client", s.proxies.clientOf(r))
+	s.endCookie(w, r)
 	w.WriteHeader(http.StatusNoContent)
 }
 
