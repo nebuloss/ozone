@@ -4,6 +4,8 @@ import { Icon, type IconName } from '../icons'
 import {
   Banner,
   Card,
+  CardTitle,
+  ListField,
   Chip,
   Empty,
   Field,
@@ -166,102 +168,96 @@ function aliasURL(alias: string, https: boolean) {
   return `${https && alias.includes('.') ? 'https' : 'http'}://${alias}/`
 }
 
-/** Other names of the site, a row each, each redirected to it. */
-function AliasesField({
-  name,
-  https,
-  zones,
-  value,
-  onChange,
-}: {
-  name: string
-  https: boolean
-  zones: string[]
-  value: string[]
-  onChange: (v: string[]) => void
-}) {
-  const input =
-    'h-10 min-w-0 rounded-[var(--radius-md3-xs)] border border-outline-variant bg-surface-highest px-3 font-mono text-sm text-on-surface outline-none placeholder:font-sans placeholder:text-on-surface-variant focus:border-2 focus:border-primary focus:px-[11px]'
-  const short = shortName(name.trim().toLowerCase())
-  const site = name.trim().toLowerCase() || 'the site'
-  const what = (a: string) => {
-    a = a.trim().toLowerCase()
-    if (!a) return ''
-    if (!a.includes('.')) return `http://${a}/ → ${site}, through the clients' search domain`
-    return https ? `http:// and https://${a}/ → ${site}; the certificate must cover it` : `http://${a}/ → ${site}`
-  }
-  return (
-    <div className="mt-4">
-      <h4 className="m-0 text-sm font-medium text-on-surface">Aliases</h4>
-      <p className="mt-1 mb-3 text-sm text-on-surface-variant">
-        Other names, each redirected to this one: a single label like <span className="font-mono">{short || 'app'}</span>, or a name under{' '}
-        {zones.length ? zones.join(' or ') : 'a zone'}, which gets its DNS record.
-      </p>
-      <div className="grid gap-2">
-        {value.map((a, i) => (
-          <div key={i} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
-            <input
-              className={input}
-              value={a}
-              onChange={(e) => onChange(value.map((x, j) => (j === i ? e.target.value : x)))}
-              placeholder={short ? `${short} or old-${short}.${zones[0] ?? 'example.org'}` : 'name'}
-              aria-label="Alias"
-              spellCheck={false}
-            />
-            <IconButton icon="close" label="Remove this alias" onClick={() => onChange(value.filter((_, j) => j !== i))} />
-            {what(a) && <span className="col-span-2 -mt-1 text-xs text-on-surface-variant">{what(a)}</span>}
-          </div>
-        ))}
-      </div>
-      <div className="mt-2 flex flex-wrap gap-2">
-        <TonalButton icon="add" onClick={() => onChange([...value, ''])}>
-          Add an alias
-        </TonalButton>
-        {short && short !== name.trim().toLowerCase() && !value.some((a) => a.trim().toLowerCase() === short) && (
-          <TonalButton icon="add" onClick={() => onChange([...value, short])}>
-            Add http://{short}/
-          </TonalButton>
-        )}
-      </div>
-    </div>
-  )
+/** Why an alias can't be added, or ''. */
+function aliasProblem(a: string, site: string, zones: string[]) {
+  a = a.toLowerCase()
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(a)) return `${a} is not a host name.`
+  if (a === site.trim().toLowerCase()) return `${a} is the site's own name.`
+  if (a.includes('.') && zones.length && !zones.some((z) => a === z || a.endsWith('.' + z)))
+    return `${a} is not under ${zones.join(' or ')}: use a single word or a name under it.`
+  return ''
 }
 
-/** Exact paths sent elsewhere, a row each: from, to, and how. */
+const rowLook =
+  'flex items-center gap-3 rounded-[var(--radius-md3-xs)] bg-surface-lowest py-1 pr-1 pl-4 first:rounded-t-[var(--radius-md3-m)] last:rounded-b-[var(--radius-md3-m)]'
+const inputLook =
+  'h-10 min-w-0 rounded-[var(--radius-md3-xs)] border border-outline-variant bg-surface-highest px-3 font-mono text-sm text-on-surface outline-none placeholder:font-sans placeholder:text-on-surface-variant focus:border-2 focus:border-primary focus:px-[11px]'
+const codes: Record<number, string> = { 301: '301 permanent', 302: '302 temporary', 307: '307 temporary, same method', 308: '308 permanent, same method' }
+
+/** Exact paths sent elsewhere: the list, then a bar to add one. */
 function RedirectsField({ value, onChange }: { value: Redirect[]; onChange: (v: Redirect[]) => void }) {
-  const set = (i: number, r: Partial<Redirect>) => onChange(value.map((x, j) => (j === i ? { ...x, ...r } : x)))
-  const input =
-    'h-10 min-w-0 rounded-[var(--radius-md3-xs)] border border-outline-variant bg-surface-highest px-3 font-mono text-sm text-on-surface outline-none placeholder:font-sans placeholder:text-on-surface-variant focus:border-2 focus:border-primary focus:px-[11px]'
+  const [path, setPath] = useState('')
+  const [to, setTo] = useState('')
+  const [code, setCode] = useState(302)
+  const [error, setError] = useState('')
+  const add = () => {
+    const p = path.trim()
+    const t = to.trim()
+    if (!p.startsWith('/') || /[\s?#*]/.test(p)) return setError('The path starts with / and is exact: no query, no wildcard.')
+    if (!(t.startsWith('/') || /^https?:\/\/\S+$/.test(t))) return setError('Send it to a path starting with / or to an http(s) URL.')
+    if (value.some((r) => r.path === p)) return setError(`${p} is already redirected.`)
+    onChange([...value, { path: p, to: t, code }])
+    setPath('')
+    setTo('')
+    setError('')
+  }
   return (
     <div>
-      <h4 className="m-0 text-sm font-medium text-on-surface">Redirects</h4>
-      <p className="mt-1 mb-3 text-sm text-on-surface-variant">An exact path sent elsewhere before the upstream is asked, e.g. / to /mcp.</p>
-      <div className="grid gap-2">
-        {value.map((r, i) => (
-          <div key={i} className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1.5fr)_8.5rem_auto] items-center gap-2">
-            <input className={input} value={r.path} onChange={(e) => set(i, { path: e.target.value })} placeholder="/" aria-label="Path" spellCheck={false} />
-            <Icon name="forward" className="size-5 text-on-surface-variant" />
-            <input className={input} value={r.to} onChange={(e) => set(i, { to: e.target.value })} placeholder="/mcp or https://…" aria-label="To" spellCheck={false} />
-            <select
-              className="h-10 cursor-pointer rounded-[var(--radius-md3-xs)] border border-outline-variant bg-surface-highest px-2 text-sm text-on-surface"
-              value={r.code ?? 302}
-              onChange={(e) => set(i, { code: Number(e.target.value) })}
-              aria-label="Kind"
-            >
-              <option value={301}>301 permanent</option>
-              <option value={302}>302 temporary</option>
-              <option value={308}>308 permanent, same method</option>
-              <option value={307}>307 temporary, same method</option>
-            </select>
-            <IconButton icon="close" label="Remove this redirect" onClick={() => onChange(value.filter((_, j) => j !== i))} />
-          </div>
-        ))}
-      </div>
-      <div className="mt-2">
-        <TonalButton icon="add" onClick={() => onChange([...value, { path: '', to: '', code: 302 }])}>
-          Add a redirect
+      {value.length === 0 ? (
+        <p className="m-0 mb-2 text-sm text-on-surface-variant">No redirect.</p>
+      ) : (
+        <ul className="m-0 mb-3 flex list-none flex-col gap-0.5 p-0">
+          {value.map((r) => (
+            <li key={r.path} className={rowLook}>
+              <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 font-mono text-sm break-all text-on-surface">
+                {r.path}
+                <Icon name="forward" className="size-4 shrink-0 text-on-surface-variant" />
+                {r.to}
+                <span className="font-sans text-xs text-on-surface-variant">{codes[r.code ?? 302] ?? r.code}</span>
+              </span>
+              <IconButton icon="close" label={`Remove the redirect of ${r.path}`} onClick={() => onChange(value.filter((x) => x.path !== r.path))} />
+            </li>
+          ))}
+        </ul>
+      )}
+      <div
+        className="flex flex-wrap items-center gap-2"
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') {
+            e.preventDefault()
+            add()
+          }
+        }}
+      >
+        <input className={`${inputLook} w-32`} value={path} onChange={(e) => (setPath(e.target.value), setError(''))} placeholder="/path" aria-label="Path" spellCheck={false} />
+        <Icon name="forward" className="size-5 text-on-surface-variant" />
+        <input
+          className={`${inputLook} min-w-[12rem] flex-1`}
+          value={to}
+          onChange={(e) => (setTo(e.target.value), setError(''))}
+          placeholder="/other or https://…"
+          aria-label="To"
+          spellCheck={false}
+        />
+        <select
+          className="h-10 cursor-pointer rounded-[var(--radius-md3-xs)] border border-outline-variant bg-surface-highest px-2 text-sm text-on-surface"
+          value={code}
+          onChange={(e) => setCode(Number(e.target.value))}
+          aria-label="Kind"
+        >
+          {[302, 301, 307, 308].map((c) => (
+            <option key={c} value={c}>
+              {codes[c]}
+            </option>
+          ))}
+        </select>
+        <TonalButton icon="add" onClick={add} disabled={path.trim() === '' || to.trim() === ''}>
+          Add
         </TonalButton>
       </div>
+      <span className={`block pt-1 text-xs ${error ? 'text-error' : 'text-on-surface-variant'}`}>
+        {error || 'Checked before the upstream is asked: e.g. / to /mcp.'}
+      </span>
     </div>
   )
 }
@@ -523,7 +519,6 @@ export function SitePage({ name, onChange }: { name?: string; onChange: () => vo
             autoFocus={!editing}
             help={editing ? 'Renaming moves its DNS record with it.' : z.length ? `Under ${z.join(' or ')}, e.g. app.${z[0]}` : undefined}
           />
-          <AliasesField name={form.name} https={!!form.certificate} zones={z} value={form.aliases} onChange={set('aliases')} />
           <Field
             label="Forward to"
             value={form.upstream}
@@ -535,6 +530,22 @@ export function SitePage({ name, onChange }: { name?: string; onChange: () => vo
         </Card>
         <Card>
           <CertPicker name={form.name} value={form.certificate} onChange={set('certificate')} />
+        </Card>
+        <Card>
+          <CardTitle description={`Other names, each redirected to ${form.name.trim() || 'this site'} with its path.`}>Aliases</CardTitle>
+          <ListField
+            label="Also answer"
+            values={form.aliases}
+            onChange={(v) => set('aliases')(v.map((a) => a.toLowerCase()))}
+            placeholder={`e.g. ${shortName(form.name.trim()) || 'app'}${z[0] ? ` or old-${shortName(form.name.trim()) || 'app'}.${z[0]}` : ''}`}
+            validate={(a) => aliasProblem(a, form.name, z)}
+            empty="No alias."
+            help={
+              form.certificate
+                ? 'A single word answers http://word/ only. A full name gets its DNS record and answers http and https: the certificate must cover it.'
+                : 'A single word answers http://word/. A full name gets its DNS record.'
+            }
+          />
         </Card>
         <Card>
           <h3 className="m-0 text-base font-medium">Options</h3>
@@ -562,9 +573,6 @@ export function SitePage({ name, onChange }: { name?: string; onChange: () => vo
               help="Empty: no limit. Larger requests get 413."
             />
           </div>
-          <div className="mb-5">
-            <RedirectsField value={form.redirects} onChange={set('redirects')} />
-          </div>
           <div className="mt-4">
             <Field
               label="Websocket upstream (optional)"
@@ -582,6 +590,10 @@ export function SitePage({ name, onChange }: { name?: string; onChange: () => vo
               />
             )}
           </div>
+        </Card>
+        <Card>
+          <CardTitle description="An exact path of this site sent elsewhere.">Redirects</CardTitle>
+          <RedirectsField value={form.redirects} onChange={set('redirects')} />
         </Card>
         {s?.cert && (
           <p className="m-0 text-xs text-on-surface-variant">
