@@ -8,7 +8,7 @@ address: 10.0.10.1
 zones:
   - {suffix: patapouf.club, dns: explicit}
 dns:
-  allow: [10.0.10.0/24, 10.0.50.1, 10.0.40.2]   # SERVER (AdGuard included), dev-agent, adm-agent's VPN peer
+  allow: [10.0.10.0/24, 10.0.50.1, 10.0.40.9]   # SERVER (AdGuard included), dev-agent, adm-agent's VPN peer
   upstreams:
     - {proto: tls, addr: "1.1.1.1:853", server_name: cloudflare-dns.com}
     - {proto: tls, addr: "9.9.9.9:853", server_name: dns.quad9.net}

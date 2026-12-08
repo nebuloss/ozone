@@ -643,7 +643,7 @@ func TestDNSSettings(t *testing.T) {
 	f := newFixture(t)
 	f.login()
 	var d dnsJSON
-	if code, body := f.do("PUT", "/api/dns/settings", map[string]any{"enabled": true, "listen": []string{"10.0.50.2", " "}, "allow": []string{"10.0.50.0/24", "10.0.40.2"}}, &d); code != http.StatusOK || len(d.Listen) != 1 || len(d.Allow) != 2 {
+	if code, body := f.do("PUT", "/api/dns/settings", map[string]any{"enabled": true, "listen": []string{"10.0.50.2", " "}, "allow": []string{"10.0.50.0/24", "10.0.40.9"}}, &d); code != http.StatusOK || len(d.Listen) != 1 || len(d.Allow) != 2 {
 		t.Fatalf("settings: %d %s", code, body)
 	}
 	if c := f.lastApplied(); c.DNS == nil || c.DNS.Listen[0] != "10.0.50.2" {

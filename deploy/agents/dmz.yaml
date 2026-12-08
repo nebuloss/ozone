@@ -14,4 +14,8 @@ certificates:
   - {name: public, cert: /certs/public/fullchain.pem, key: /certs/public/privkey.pem}
 sites:
   - {name: cafard.patapouf.club, upstream: "http://10.0.60.9:8790", certificate: public}
-  - {name: cdn.patapouf.club, upstream: "http://10.0.60.4:3001", certificate: public, websocket_upstream: "http://10.0.60.4:8081"}
+  - {name: cdn.patapouf.club, upstream: "http://10.0.60.4:3001", certificate: public, websocket_upstream: "http://10.0.60.4:8081", websocket_fallback: true}
+# The web UI isn't published here: it listens on the agent's address, where
+# the Proxmox firewall lets only dmz-adm-agent in, and dmz-adm-agent
+# publishes it to VPN clients (proxy.dmz.patapouf.club).
+ui: {listen: "10.0.60.2:2080"}

@@ -175,7 +175,7 @@ func TestContent(t *testing.T) {
 	// dmz-adm answers only adm-agent's VPN peer and asks nobody.
 	_, da := renderJSON(t, load(t, "dmz-adm"))
 	dd := da["apps"].(map[string]any)["zonedns"].(map[string]any)
-	if a := dd["allow"].([]any); len(a) != 1 || a[0] != "10.0.40.2/32" {
+	if a := dd["allow"].([]any); len(a) != 1 || a[0] != "10.0.40.9/32" {
 		t.Errorf("dmz-adm allow: %v", a)
 	}
 	if _, ok := dd["servers"]; ok {

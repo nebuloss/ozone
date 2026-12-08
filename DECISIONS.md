@@ -3,6 +3,48 @@
 Every deviation from PLAN.md, and every choice the plan leaves open, with
 the reason. Newest first.
 
+## 2026-12-08: migration finished (phases 4 to 7)
+
+All five agents run v0.5.1 and every NPM is gone. Deployed names follow
+`<zone>-ozone` and take the replaced container's ID: srv-ozone (CT 201,
+10.0.10.1), dev-ozone (CT 305, 10.0.50.1), adm-ozone (CT 102, 10.0.0.4 and
+10.0.0.9), dmz-ozone (CT 401, 10.0.60.2), and the new dmz-adm-ozone (CT 410,
+10.0.60.5). The replaced containers were backed up with vzdump on pve
+before being deleted.
+
+- **adm-agent's VPN peer is 10.0.40.9, not 10.0.40.2**: .2 already
+  belonged to a client ("sweet"). Every allow list and rule names .9.
+- **The peer's tunnel is `wg-quick@vpn` in adm-agent**, with `AllowedIPs`
+  the three agent addresses alone (10.0.10.1, 10.0.50.1, 10.0.60.5). The
+  endpoint is the gateway's ADMIN address (10.0.0.254:51842). pve loads
+  the wireguard module at boot (`/etc/modules-load.d/wireguard.conf`).
+  The UniFi rules allow the peer port 53 on those three addresses, and
+  block it to every other zone, ahead of the VPN allow rules.
+- **adm-agent's second address 10.0.0.9 is a systemd unit**
+  (`adm-dns-address.service`, before `ozone.service`): Proxmox owns the
+  container's `/etc/network/interfaces` and has no second-address option.
+- **dmz-agent's web UI is published by dmz-adm-agent**, as
+  `proxy.dmz.patapouf.club` (the name NPM's own UI had): `ui.listen:
+  10.0.60.2:2080`, and the Proxmox firewall lets only dmz-adm-agent reach
+  that port. dmz-agent holds only the public certificate, so it can't
+  publish a `*.dmz` name itself.
+- **`proxy_protocol` is one of the keys `ozone import` moves into the
+  database**, so the trusted PROXY senders change in Settings, not in
+  config.yaml. dmz-agent was tested side by side, trusting its own address
+  so that `curl --haproxy-protocol` could stand in for haproxy, and left
+  trusting 10.0.60.1 alone.
+- **Certimate**: a new workflow, "dmz-admin certificate", issues
+  `*.dmz.patapouf.club` into `/rpool/certs/dmz-admin`; the admin workflow
+  dropped `*.dmz`, so the `*.admin` key never enters the DMZ.
+- **pve's `certs-reload` is retired**: every agent watches its own
+  certificate files (certwatch).
+- **AdGuard's `||admin` and `||dmz` NXDOMAIN rules are gone**: srv-agent
+  already answers NXDOMAIN for those names, so AdGuard holds no names
+  any more. Its `hermes.insia.net` rewrite stays, for the USER client
+  with Zeetim access.
+- **Still open**: whether ADMIN keeps "ADMIN to SERVER srv-ozone: allow web"
+  and "ADMIN to DMZ haproxy: allow web" (PLAN.md, "Decisions to confirm").
+
 ## 2026-12-08: the web UI's listen address is a setting, `ui.listen`
 
 - **Moving the UI behind the agent was implicit**: a `ui` section switched

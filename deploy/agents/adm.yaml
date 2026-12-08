@@ -1,6 +1,6 @@
 # adm-agent (ADMIN): the infrastructure UIs, and the resolver of ADMIN and
 # VPN clients. Its queries to the lower agents leave through its peer on the
-# Management VPN (10.0.40.2), limited to port 53 on them by a UniFi rule.
+# Management VPN (10.0.40.9), limited to port 53 on them by a UniFi rule.
 #
 # Provisioning writes this file; `ozone import` then moves its zones, dns
 # and sites into the database, where the web UI edits them.

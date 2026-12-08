@@ -8,7 +8,7 @@ address: 10.0.60.5
 zones:
   - {suffix: dmz.patapouf.club, dns: authoritative}
 dns:
-  allow: [10.0.40.2]                       # adm-agent's VPN peer
+  allow: [10.0.40.9]                       # adm-agent's VPN peer
 certificates:
   # Certimate's files, bind-mounted read-only from pve /rpool/certs/dmz-admin
   # (provisioning owns the mount; the web UI shows them, read-only).

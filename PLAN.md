@@ -1,8 +1,11 @@
 # Plan: ozone, a reverse proxy and DNS per zone, built on Caddy
 
-Status: phase 0 built (v0.2.0, 2026-11-27); design revised 2026-11-27 to
-self-contained agents (see "Changes from the first plan"). This file is the
-reference copy of the plan.
+Status: done (2026-12-08). Every phase below has shipped: the five agents
+run v0.5.1 and the NPMs, adm-dns and pve's `certs-reload` are gone.
+Deployed as srv-ozone (CT 201), dev-ozone (CT 305), adm-ozone (CT 102),
+dmz-ozone (CT 401) and dmz-adm-ozone (CT 410); DECISIONS.md lists where
+the deployment differs from this plan. This file is the reference copy of
+the plan.
 
 ## Goal
 
@@ -38,8 +41,8 @@ central controller, nothing pushed from outside.
 
 | Agent | Zone | Address | Serves (HTTP) | DNS |
 |---|---|---|---|---|
-| adm-agent | ADMIN | 10.0.0.4 (takes over adm-npm), 10.0.0.9 (takes over adm-dns); VPN peer 10.0.40.2 | `*.admin.patapouf.club`: pve, unifi, warpgate, BMCs, certs | authoritative for `admin.patapouf.club`; the resolver of ADMIN and VPN clients |
-| dmz-adm-agent | DMZ | 10.0.60.5 (new, to confirm free) | `*.dmz.patapouf.club`: the DMZ apps' admin UIs | authoritative for `dmz.patapouf.club` |
+| adm-agent | ADMIN | 10.0.0.4 (takes over adm-npm), 10.0.0.9 (takes over adm-dns); VPN peer 10.0.40.9 | `*.admin.patapouf.club`: pve, unifi, warpgate, BMCs, certs | authoritative for `admin.patapouf.club`; the resolver of ADMIN and VPN clients |
+| dmz-adm-agent | DMZ | 10.0.60.5 (new) | `*.dmz.patapouf.club`: the DMZ apps' admin UIs | authoritative for `dmz.patapouf.club` |
 | dmz-agent | DMZ | 10.0.60.2 (takes over dmz-npm) | public sites, behind haproxy (PROXY v2) | none |
 | dev-agent | DEV | 10.0.50.1 (takes over dev-npm) | `*.dev.patapouf.club` | authoritative for `dev.patapouf.club`; forwards Zeetim zones |
 | srv-agent | SERVER | 10.0.10.1 (takes over srv-npm) | home names (`vault.patapouf.club`, ...), short names | explicit for `patapouf.club` |
@@ -48,7 +51,7 @@ central controller, nothing pushed from outside.
       VPN clients ─┐        ADMIN clients
                    v              v
              adm-agent 10.0.0.9 (ADMIN): answers admin. itself
-                   │  peer on the Management VPN (10.0.40.2),
+                   │  peer on the Management VPN (10.0.40.9),
                    │  limited to port 53 on the agents
         ┌──────────┼──────────────┐
         v          v              v
@@ -113,7 +116,7 @@ Visibility:
   `DNS = 10.0.0.9` don't change. ADMIN clients and VPN clients (through
   the gateway, from 10.0.40.0/24) both reach it there; `allow` is
   10.0.0.0/24 and 10.0.40.0/24.
-- **A peer on the Management VPN** (10.0.40.2), for outgoing DNS queries
+- **A peer on the Management VPN** (10.0.40.9), for outgoing DNS queries
   only. Its `AllowedIPs` lists **only the lower agents' addresses**
   (10.0.60.5, 10.0.50.1, 10.0.10.1): queries to them leave through the
   tunnel with a VPN source address. Everything else, replies to clients
@@ -121,7 +124,7 @@ Visibility:
   must never be in `AllowedIPs`, or replies to VPN clients would leave
   through the tunnel and be dropped.
 - **Restricted peer**: a UniFi rule, placed before the VPN allow rules,
-  lets 10.0.40.2 reach only port 53 on those agents and blocks the rest.
+  lets 10.0.40.9 reach only port 53 on those agents and blocks the rest.
   The peer is a DNS forwarder, never a second owner.
 - **Forwarders**: `dmz.`, `dev.` and `patapouf.club` to their agents
   (no fallback for `dmz.` and `dev.`, which hold only private names);
@@ -244,7 +247,7 @@ Per-agent specifics:
 | Agent | Notes |
 |---|---|
 | adm-agent | no longer proxies DMZ admin UIs; resolver of ADMIN and VPN on 10.0.0.9; the only agent with a VPN peer |
-| dmz-adm-agent | own `*.dmz` certificate; reaches DMZ apps' admin ports (Proxmox firewall); no VPN peer, no outgoing DNS: it only answers adm-agent's peer 10.0.40.2 |
+| dmz-adm-agent | own `*.dmz` certificate; reaches DMZ apps' admin ports (Proxmox firewall); no VPN peer, no outgoing DNS: it only answers adm-agent's peer 10.0.40.9 |
 | dmz-agent | `:443` with the `proxy_protocol` listener wrapper, accepted from haproxy 10.0.60.1 only; `:80` plain; no DNS |
 | dev-agent | Zeetim forwarders with `no_fallback`; UniFi traffic route to Zeetim DNS targets dev-agent instead of srv-adguard |
 | srv-agent | short-name redirects (`http://vault/`); AdGuard forwards `[/patapouf.club/]10.0.10.1` |
@@ -255,12 +258,12 @@ UniFi (zones) and Proxmox (DMZ guests):
 
 | Rule | Why |
 |---|---|
-| VPN peer 10.0.40.2 (adm-agent) to 10.0.60.5, 10.0.50.1, 10.0.10.1 UDP/TCP 53: allow; to anything else: block (before the VPN allow rules) | adm-agent forwards for ADMIN and VPN, and nothing more |
+| VPN peer 10.0.40.9 (adm-agent) to 10.0.60.5, 10.0.50.1, 10.0.10.1 UDP/TCP 53: allow; to anything else: block (before the VPN allow rules) | adm-agent forwards for ADMIN and VPN, and nothing more |
 | Zeetim DNS traffic route: srv-adguard and adm-dns replaced by dev-agent and adm-agent | Zeetim names for DEV, ADMIN and VPN |
 | DEV to srv-agent 10.0.10.1, 53 | replaces "DEV to SERVER AdGuard: allow DNS" |
 | srv-adguard 10.0.10.10 to srv-agent 53 | same zone, no rule needed |
 | VPN to dmz-adm-agent 80/443 | admin UIs of DMZ apps; already covered by "VPN to DMZ" (built-in) |
-| Proxmox `dmz-adm-agent`: in 80/443 from VPN, in 53 from 10.0.40.2; out to each app's admin port only | replaces the apps' `adm_npm` rules |
+| Proxmox `dmz-adm-agent`: in 80/443 from VPN, in 53 from 10.0.40.9; out to each app's admin port only | replaces the apps' `adm_npm` rules |
 | Proxmox each DMZ app: in admin port from dmz-adm-agent | replaces `adm_npm` |
 | delete "ADMIN adm-npm to DMZ: allow admin UIs" | ADMIN no longer reaches into the DMZ |
 | to decide: delete "ADMIN to SERVER srv-npm" and "ADMIN to DMZ haproxy" | only useful if ADMIN hosts browse home or public sites; the owner browses from the VPN |
@@ -369,7 +372,7 @@ internal zones.
 
 ## Decisions to confirm
 
-1. dmz-adm-agent's address (10.0.60.5 proposed; check it's free).
+1. ~~dmz-adm-agent's address~~: 10.0.60.5 (2026-12-08).
 2. Whether ADMIN keeps "ADMIN to SERVER srv-npm" and "ADMIN to DMZ
    haproxy" (only needed if ADMIN hosts browse home or public sites).
 

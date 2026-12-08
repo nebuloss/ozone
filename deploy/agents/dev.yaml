@@ -8,7 +8,7 @@ address: 10.0.50.1
 zones:
   - {suffix: dev.patapouf.club, dns: authoritative}
 dns:
-  allow: [10.0.50.0/24, 10.0.40.2]         # DEV, adm-agent's VPN peer
+  allow: [10.0.50.0/24, 10.0.40.9]         # DEV, adm-agent's VPN peer
   forwarders:
     - {suffix: patapouf.club, upstreams: [{addr: 10.0.10.1}]}
     - {suffix: zeetim.com, upstreams: [{addr: 192.168.200.19}], no_fallback: true}
