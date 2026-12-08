@@ -16,6 +16,11 @@
 # Flags:
 #   --systemd         also create the ozone user, /etc/ozone, the agent's
 #                     unit and the web UI's, and (re)start them
+#   --cert-group <g>  with --systemd: let both units read the certificates
+#                     through group <g> (a drop-in, certs.conf). Certimate's
+#                     files bind-mounted into an unprivileged container are
+#                     root:root 0640 there: use --cert-group root. Kept on
+#                     later installs without the flag.
 #   --uninstall       remove what this script installed (keeps /var/lib/ozone)
 #   --version <tag>   same as OZONE_VERSION
 #   --prefix <path>   same as PREFIX
@@ -28,6 +33,7 @@ PREFIX="${PREFIX:-/usr/local}"
 VERSION="${OZONE_VERSION:-}"
 WITH_SYSTEMD=0
 UNINSTALL=0
+CERT_GROUP=""
 
 TMP=""
 cleanup() { if [ -n "$TMP" ]; then rm -rf "$TMP"; fi; }
@@ -41,6 +47,11 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 	--systemd) WITH_SYSTEMD=1 ;;
 	--uninstall) UNINSTALL=1 ;;
+	--cert-group)
+		shift
+		[ $# -gt 0 ] || die "--cert-group needs a group"
+		CERT_GROUP="$1"
+		;;
 	--version)
 		shift
 		[ $# -gt 0 ] || die "--version needs a tag"
@@ -52,7 +63,7 @@ while [ $# -gt 0 ]; do
 		PREFIX="$1"
 		;;
 	-h | --help)
-		sed -n '3,23p' "$0" | sed 's/^# \{0,1\}//'
+		sed -n '3,27p' "$0" | sed 's/^# \{0,1\}//'
 		exit 0
 		;;
 	*) die "unknown option: $1 (try --help)" ;;
@@ -86,6 +97,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
 	if [ -f "$UNIT" ]; then
 		$SUDO systemctl disable --now "$SERVICE.service" "$SERVICE-ui.service" 2>/dev/null || true
 		$SUDO rm -f "$UNIT" "$UI_UNIT"
+		$SUDO rm -rf "$UNIT.d" "$UI_UNIT.d"
 		$SUDO systemctl daemon-reload
 	fi
 	for b in $BINARIES; do $SUDO rm -f "$PREFIX/bin/$b"; done
@@ -93,6 +105,10 @@ if [ "$UNINSTALL" -eq 1 ]; then
 	exit 0
 fi
 
+if [ -n "$CERT_GROUP" ]; then
+	[ "$WITH_SYSTEMD" -eq 1 ] || die "--cert-group needs --systemd"
+	getent group "$CERT_GROUP" >/dev/null 2>&1 || die "no group $CERT_GROUP"
+fi
 need curl
 need tar
 need sha256sum
@@ -139,6 +155,17 @@ if [ "$WITH_SYSTEMD" -eq 1 ]; then
 		$SUDO tee "$UNIT" >/dev/null
 	sed "s#/usr/local/bin/#$PREFIX/bin/#g" "$TMP/$name/deploy/$SERVICE-ui.service" |
 		$SUDO tee "$UI_UNIT" >/dev/null
+	if [ -n "$CERT_GROUP" ]; then
+		for u in "$UNIT" "$UI_UNIT"; do
+			$SUDO mkdir -p "$u.d"
+			printf '%s\n' "[Service]" \
+				"# Written by install.sh --cert-group: the certificates are read" \
+				"# through this group (Certimate's files are root:root 0640 in an" \
+				"# unprivileged container's bind mount)." \
+				"SupplementaryGroups=$CERT_GROUP" | $SUDO tee "$u.d/certs.conf" >/dev/null
+		done
+		say "both units read the certificates through group $CERT_GROUP"
+	fi
 	$SUDO systemctl daemon-reload
 	$SUDO systemctl enable "$SERVICE.service" "$SERVICE-ui.service" >/dev/null
 	# config.yaml is root's: provisioning writes it, everything reads it.

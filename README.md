@@ -34,6 +34,13 @@ arm64). On an agent's container:
 curl -fsSL https://raw.githubusercontent.com/nebuloss/ozone/main/scripts/install.sh | sh -s -- --systemd
 ```
 
+In a Proxmox unprivileged container, Certimate's files bind-mounted
+read-only (`/certs/<scope>`) are `root:root` 0640 there, so the `ozone`
+user can't read the keys. Add `--cert-group root`: both units then read
+them through that group (a `certs.conf` drop-in, kept on later installs).
+The unit also lets the agent bind its address before DHCP has given it,
+so a slow lease at boot can't leave it on an old address.
+
 An agent's configuration has two parts:
 
 - `/etc/ozone/config.yaml`, what provisioning owns: the agent's name and

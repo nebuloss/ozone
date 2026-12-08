@@ -18,6 +18,11 @@ the reason. Newest first.
   agent**, so a transitional `listen: 0.0.0.0:2080` isn't forgotten.
 - **The UI's names are `ozone.<zone>`** (ozone.patapouf.club,
   ozone.dev.patapouf.club, ozone.admin.patapouf.club), not NPM's `proxy.`.
+- **Certificates in an unprivileged container are read through the root
+  group**, set by `install.sh --cert-group root` (a drop-in on both units)
+  instead of by hand. A dedicated group on pve was the alternative, but
+  Certimate rewrites the files as its own root on every renewal, so the
+  group wouldn't survive one.
 - **On boot the agent binds its address before DHCP has given it**
   (`ip_nonlocal_bind`, set by the unit): on 2026-12-07 srv-agent came up on
   its old address after the switch and every `patapouf.club` name failed
