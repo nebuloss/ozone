@@ -186,15 +186,18 @@ func (f *fixture) start() {
 			}
 			return &agentcmd.Answer{Rcode: "NOERROR", Result: "rejected", Server: server, Rejected: true, Values: []string{"192.168.1.4"}}, nil
 		},
-		Logs: func(_ context.Context, _ *agentcfg.Config, after uint64, limit int, _ time.Duration) (*agentcmd.LogPage, error) {
+		Logs: func(_ context.Context, _ *agentcfg.Config, q agentcmd.LogQuery) (*agentcmd.LogPage, error) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			p := &agentcmd.LogPage{Boot: "b1", Entries: []agentcmd.LogEntry{}}
 			for _, e := range f.log {
 				p.Last = e.Seq
-				if e.Seq > after && (limit <= 0 || len(p.Entries) < limit) {
+				if e.Seq > q.After && (q.Host == "" || e.Host == q.Host) && (q.Tail > 0 || q.Limit <= 0 || len(p.Entries) < q.Limit) {
 					p.Entries = append(p.Entries, e)
 				}
+			}
+			if q.Tail > 0 && len(p.Entries) > q.Tail {
+				p.Entries = p.Entries[len(p.Entries)-q.Tail:]
 			}
 			return p, nil
 		},

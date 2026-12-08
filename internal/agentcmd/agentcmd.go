@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/nebuloss/ozone/internal/agentcfg"
-	"github.com/nebuloss/ozone/internal/render"
 )
 
 // DefaultAdminListen is Caddy's admin endpoint before any config is loaded.
@@ -37,9 +36,11 @@ func Check(path string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if _, err := render.Agent(c); err != nil {
+	_, skipped, err := Render(c)
+	if err != nil {
 		return err
 	}
+	warnSkipped(out, c, skipped)
 	dns := "no DNS"
 	if c.DNS != nil {
 		dns = fmt.Sprintf("DNS on %s, %d DNS server(s), %d record(s)", strings.Join(c.DNS.Listen, ", "), len(c.DNS.Servers), len(c.Records))
@@ -59,12 +60,14 @@ func Apply(ctx context.Context, path string, out io.Writer) error {
 	return ApplyConfig(ctx, c, out)
 }
 
-// ApplyConfig renders c and loads it into the running agent.
+// ApplyConfig renders c and loads it into the running agent, without the
+// certificates whose files can't be loaded (see Render).
 func ApplyConfig(ctx context.Context, c *agentcfg.Config, out io.Writer) error {
-	cfg, err := render.Agent(c)
+	cfg, skipped, err := Render(c)
 	if err != nil {
 		return err
 	}
+	warnSkipped(out, c, skipped)
 	a := newAdmin(c.AdminListen)
 	running, err := a.get(ctx, "/config/")
 	if err != nil && c.AdminListen != DefaultAdminListen {
@@ -168,23 +171,37 @@ type LogPage struct {
 // transport is shared so repeated polls reuse their connection.
 var logsClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 
-// Logs returns the running agent's live log entries after Seq after,
-// oldest first, at most limit (0: the agent's default, 500). When there
-// is none yet it waits up to wait (at most 30s) for one. A Boot different from the previous page's
-// means the agent restarted and Seq started over.
-func Logs(ctx context.Context, c *agentcfg.Config, after uint64, limit int, wait time.Duration) (*LogPage, error) {
-	ctx, cancel := context.WithTimeout(ctx, wait+5*time.Second)
+// LogQuery says which of the agent's log entries Logs asks for.
+type LogQuery struct {
+	After uint64 // only entries after this Seq
+	Limit int    // at most this many, oldest first (0: the agent's default, 500)
+	Tail  int    // instead of Limit: the newest Tail entries, still oldest first
+	Host  string // only this name's entries, filtered by the agent before Limit or Tail
+	Wait  time.Duration
+}
+
+// Logs returns the running agent's live log entries that q asks for,
+// oldest first. When there is none yet it waits up to q.Wait (at most
+// 30s) for one. A Boot different from the previous page's means the
+// agent restarted and Seq started over.
+func Logs(ctx context.Context, c *agentcfg.Config, q LogQuery) (*LogPage, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.Wait+5*time.Second)
 	defer cancel()
 	a := &admin{base: "http://" + c.AdminListen, client: logsClient}
-	q := url.Values{"after": {strconv.FormatUint(after, 10)}}
-	if limit > 0 {
-		q.Set("limit", strconv.Itoa(limit))
+	v := url.Values{"after": {strconv.FormatUint(q.After, 10)}}
+	if q.Tail > 0 {
+		v.Set("tail", strconv.Itoa(q.Tail))
+	} else if q.Limit > 0 {
+		v.Set("limit", strconv.Itoa(q.Limit))
 	}
-	if wait > 0 {
-		q.Set("wait", wait.String())
+	if q.Host != "" {
+		v.Set("host", q.Host)
+	}
+	if q.Wait > 0 {
+		v.Set("wait", q.Wait.String())
 	}
 	var p LogPage
-	if err := a.getJSON(ctx, "/ozone/logs?"+q.Encode(), &p); err != nil {
+	if err := a.getJSON(ctx, "/ozone/logs?"+v.Encode(), &p); err != nil {
 		return nil, err
 	}
 	return &p, nil

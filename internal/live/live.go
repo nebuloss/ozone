@@ -106,6 +106,15 @@ func (h *Hub) Changed(topics ...Topic) {
 	}
 }
 
+// Version is how many times t changed: a reader holding something derived
+// from t knows it is stale when this moved. 0 for an unknown topic.
+func (h *Hub) Version(t Topic) uint64 {
+	if i, ok := h.idx[t]; ok {
+		return h.version[i].Load()
+	}
+	return 0
+}
+
 // Known reports whether t is a topic.
 func (h *Hub) Known(t Topic) bool {
 	_, ok := h.idx[t]

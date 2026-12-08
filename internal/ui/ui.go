@@ -61,9 +61,9 @@ type Config struct {
 	// Lookup asks the agent's resolver, or with server (a name) that DNS
 	// server directly.
 	Lookup func(ctx context.Context, c *agentcfg.Config, server, name, qtype string) (*agentcmd.Answer, error)
-	// Logs reads the agent's request log: entries after a sequence
-	// number, waiting up to wait for one. Nil: the UI shows no log.
-	Logs func(ctx context.Context, c *agentcfg.Config, after uint64, limit int, wait time.Duration) (*agentcmd.LogPage, error)
+	// Logs reads the agent's request log: the entries q asks for,
+	// waiting up to q.Wait for one. Nil: the UI shows no log.
+	Logs func(ctx context.Context, c *agentcfg.Config, q agentcmd.LogQuery) (*agentcmd.LogPage, error)
 	// Runtime reads the agent process's figures. Nil: the diagnostics
 	// leave the agent out.
 	Runtime func(ctx context.Context, c *agentcfg.Config) (*agentcmd.Runtime, error)
@@ -357,9 +357,17 @@ func conflicts(format string, args ...any) error { return &conflict{fmt.Sprintf(
 // resulting configuration (and check, if given, on it), applies it to the
 // agent, and only then commits. Nothing is committed when any step fails.
 // The topics (and config) are told.
+//
+// The change runs to its end whatever the client does: once Caddy may have
+// loaded a configuration, the transaction must commit or the agent be put
+// back, and a request's context, cancelled when the client goes away,
+// would roll the transaction back under a loaded config (database/sql
+// rolls back a transaction whose context ends) and cut the repair short.
 func (s *Server) change(ctx context.Context, edit func(tx *store.Tx) error, check func(c *agentcfg.Config) error, topics ...live.Topic) (*agentcfg.Config, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), changeTimeout)
+	defer cancel()
 	f, err := agentcfg.LoadFile(s.cfg.ConfigPath)
 	if err != nil {
 		return nil, err
@@ -392,21 +400,47 @@ func (s *Server) change(ctx context.Context, edit func(tx *store.Tx) error, chec
 		return nil, errors.Join(errs...)
 	}
 	if err := s.cfg.Apply(ctx, c); err != nil {
-		return nil, fmt.Errorf("the agent refused the change, nothing was changed: %w", err)
+		tx.Rollback()
+		var refused *agentcmd.HTTPError
+		if errors.As(err, &refused) {
+			// Caddy answered: it refused the config and runs the old one.
+			return nil, fmt.Errorf("the agent refused the change, nothing was changed: %w", err)
+		}
+		// No answer (a timeout, a connection cut): Caddy may have loaded
+		// c all the same. Put back what the database holds.
+		s.restore(ctx)
+		return nil, fmt.Errorf("the change couldn't be applied, nothing was changed: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		// The agent runs c, which the database doesn't hold: put back
 		// what it does hold.
-		if old, err2 := s.current(ctx); err2 == nil {
-			if err2 := s.cfg.Apply(ctx, old); err2 != nil {
-				s.cfg.Logger.Error("the agent runs a change the database doesn't hold", "err", err2)
-			}
-		}
+		s.restore(ctx)
 		return nil, fmt.Errorf("the database refused the change: %w", err)
 	}
 	s.hub.Changed(append(topics, live.Config)...)
 	s.checks.invalidate()
 	return c, nil
+}
+
+// changeTimeout bounds a change, the agent's apply and putting it back
+// included: Caddy's admin client gives up on each request after 30 s.
+const changeTimeout = 2 * time.Minute
+
+// restore applies the configuration the database holds, after an apply
+// whose outcome is unknown or a commit that failed: the agent may run a
+// configuration the database doesn't hold. Apply reads the running config
+// back first and loads only when it differs, so an agent that refused the
+// change isn't reloaded.
+func (s *Server) restore(ctx context.Context) {
+	old, err := s.current(ctx)
+	if err == nil {
+		err = s.cfg.Apply(ctx, old)
+	}
+	if err != nil {
+		s.cfg.Logger.Error("the agent may run a change the database doesn't hold; run ozone apply", "err", err)
+		return
+	}
+	s.checks.invalidate()
 }
 
 // changeError answers a refused change: 400 bad input, 404 missing, 409
@@ -476,9 +510,16 @@ func (s *Server) deleteByID(w http.ResponseWriter, r *http.Request, se *session,
 }
 
 func (s *Server) apply(w http.ResponseWriter, r *http.Request, se *session) {
-	c, err := s.current(r.Context())
+	// One change at a time: an apply between a change's own apply and its
+	// commit would load the configuration without it, then the commit
+	// would leave the agent behind the database.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), changeTimeout)
+	defer cancel()
+	c, err := s.current(ctx)
 	if err == nil {
-		err = s.cfg.Apply(r.Context(), c)
+		err = s.cfg.Apply(ctx, c)
 	}
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "Apply failed: "+err.Error())

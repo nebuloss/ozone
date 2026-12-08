@@ -94,13 +94,20 @@ func StatusReport(ctx context.Context, path string, now time.Time) (*Report, err
 
 // StatusConfig runs the agent's checks against configuration c.
 func StatusConfig(ctx context.Context, c *agentcfg.Config, now time.Time) (*Report, error) {
-	want, err := render.Agent(c)
+	want, skipped, err := Render(c)
 	if err != nil {
 		return nil, err
 	}
 	a := newAdmin(c.AdminListen)
 	r := &Report{Version: version.String()}
 	agent := "agent " + c.Name
+	// A certificate left out of the config: said once, with the sites it
+	// takes HTTPS from, before the agent is even asked.
+	for _, x := range c.Certificates {
+		if err, ok := skipped[x.Name]; ok {
+			r.check(false, "certificate "+x.Name, "%s; not loaded, so HTTPS is off for %s (restore the files, then run ozone apply)", err, sitesOf(c, x.Name))
+		}
+	}
 
 	running, err := a.get(ctx, "/config/")
 	if err != nil {
@@ -144,9 +151,13 @@ func StatusConfig(ctx context.Context, c *agentcfg.Config, now time.Time) (*Repo
 				}
 			}
 			lookup(s.Name)
-			if !s.HTTPS() {
+			_, unloaded := skipped[s.Certificate]
+			switch {
+			case !s.HTTPS():
 				r.add(Info, s.Name, "plain HTTP, no certificate")
-			} else {
+			case unloaded:
+				r.check(false, s.Name, "certificate %s can't be loaded: not served over HTTPS", s.Certificate)
+			default:
 				siteCert(ctx, a, r, s, s.Name, https, now)
 			}
 			// Full-name aliases: their record, and their certificate on an
@@ -157,7 +168,7 @@ func StatusConfig(ctx context.Context, c *agentcfg.Config, now time.Time) (*Repo
 					continue
 				}
 				lookup(al)
-				if s.HTTPS() {
+				if s.HTTPS() && !unloaded {
 					siteCert(ctx, a, r, s, al, https, now)
 				}
 			}

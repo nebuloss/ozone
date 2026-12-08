@@ -79,7 +79,7 @@ export const ABOVE = 'relative z-10'
  * short window the page scrolls instead.
  */
 export function Scroll({ children }: { children: ReactNode }) {
-  return <div className="-mx-1 min-h-[12rem] flex-1 overflow-y-auto px-1 pb-1">{children}</div>
+  return <div className="-mx-2 min-h-[12rem] flex-1 overflow-y-auto px-2 pb-2">{children}</div>
 }
 
 /*

@@ -23,10 +23,12 @@ package zonedns
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"codeberg.org/miekg/dns"
@@ -120,6 +122,8 @@ type App struct {
 	ctx      caddy.Context
 	resolver *resolver
 	leases   []lease
+	peerKeys []string // one per acquirePeer, released by Cleanup
+	cacheID  string   // what the cache's answers depend on, see sharedCache
 	logger   *zap.Logger
 }
 
@@ -190,7 +194,8 @@ func (App) CaddyModule() caddy.ModuleInfo {
 }
 
 // Provision builds the resolver: the record table, zones, servers,
-// cache, access list and counters.
+// cache, access list and counters. The cache and the upstreams' state
+// (kept connections, health) carry over from the running config.
 func (a *App) Provision(ctx caddy.Context) error {
 	a.ctx = ctx
 	a.logger = ctx.Logger()
@@ -246,7 +251,8 @@ func (a *App) Provision(ctx caddy.Context) error {
 		table.add(r.Name, rr)
 	}
 
-	servers, err := buildServers(append(append([]Server(nil), a.Servers...), legacyServers(a.Forwarders, a.DefaultUpstreams)...))
+	serverConf := append(append([]Server(nil), a.Servers...), legacyServers(a.Forwarders, a.DefaultUpstreams)...)
+	servers, err := buildServers(serverConf)
 	if err != nil {
 		return err
 	}
@@ -269,12 +275,39 @@ func (a *App) Provision(ctx caddy.Context) error {
 		rate = a.RateLimit
 	}
 
+	// The cache holds forwarded answers only (resolver.forward), never the
+	// agent's own records, zones or names a server claims: those are
+	// answered before the cache is looked at. So it only depends on its
+	// size and on the servers, and a reload that keeps both keeps it.
+	cacheID, err := json.Marshal(struct {
+		Size    int      `json:"size"`
+		Servers []Server `json:"servers"`
+	}{cacheSize, serverConf})
+	if err != nil {
+		return err
+	}
+	a.cacheID = string(cacheID)
+
+	// Last, as nothing below fails: Cleanup releases what was acquired.
+	for _, set := range [][]*dnsServer{servers.named, servers.defaults} {
+		for _, s := range set {
+			for i := range s.upstreams {
+				p, err := acquirePeer(s.upstreams[i])
+				if err != nil {
+					return err
+				}
+				a.peerKeys = append(a.peerKeys, peerKey(s.upstreams[i]))
+				s.upstreams[i].peer = p
+			}
+		}
+	}
+
 	a.resolver = &resolver{
 		table:      table,
 		zones:      zones,
 		servers:    servers,
 		exchanger:  &netExchanger{timeout: timeout},
-		cache:      newCache(cacheSize),
+		cache:      sharedCache.reuse(a.cacheID, cacheSize),
 		acl:        acl,
 		limiter:    newLimiter(rate),
 		stats:      newStats(),
@@ -325,6 +358,7 @@ func (a *App) Start() error {
 		a.leases = append(a.leases, ls)
 		a.logger.Info("dns listening", zap.String("listen", l))
 	}
+	sharedCache.keep(a.cacheID, a.resolver.cache)
 	return nil
 }
 
@@ -332,6 +366,48 @@ func (a *App) Start() error {
 func (a *App) Stop() error {
 	a.stopServers()
 	return nil
+}
+
+// Cleanup releases this config's hold on its upstreams: the connections
+// kept to an upstream the next config doesn't use are closed.
+func (a *App) Cleanup() error {
+	for _, k := range a.peerKeys {
+		releasePeer(k)
+	}
+	a.peerKeys = nil
+	return nil
+}
+
+// sharedCache is the answer cache of the running config. A reload reuses
+// it when the new config's cacheID is the same (same size, same servers),
+// so a reload, which the UI does on every change, doesn't empty it.
+// Another cacheID starts a new cache: answers from servers no longer
+// configured, or for names now sent elsewhere, must not be served.
+var sharedCache cacheSlot
+
+type cacheSlot struct {
+	mu sync.Mutex
+	id string
+	c  *cache
+}
+
+// reuse returns the running config's cache if id matches, else a new one.
+func (s *cacheSlot) reuse(id string, size int) *cache {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.c != nil && s.id == id {
+		return s.c
+	}
+	return newCache(size)
+}
+
+// keep records c as the running config's, once that config has started:
+// a config only provisioned (a check, or a reload that fails) leaves the
+// running one's cache in place.
+func (s *cacheSlot) keep(id string, c *cache) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.id, s.c = id, c
 }
 
 // Answer is the outcome of a Lookup.
@@ -535,7 +611,8 @@ func normalize(name string) string {
 
 // Interface guards.
 var (
-	_ caddy.App         = (*App)(nil)
-	_ caddy.Provisioner = (*App)(nil)
-	_ caddy.Validator   = (*App)(nil)
+	_ caddy.App          = (*App)(nil)
+	_ caddy.Provisioner  = (*App)(nil)
+	_ caddy.Validator    = (*App)(nil)
+	_ caddy.CleanerUpper = (*App)(nil)
 )

@@ -71,7 +71,19 @@ export function Row({ e, host, onOpen, onNarrow }: { e: LogEntry; host?: string;
   return (
     <tr onClick={onOpen} className="state-layer cursor-pointer border-b border-outline-variant/50 last:border-0 hover:bg-surface-low">
       <Cell className="whitespace-nowrap text-on-surface-variant tabular-nums">
-        <span title={e.time}>{stamp(e.time)}</span>
+        {/* The row opens on a click; this is the way in from the keyboard. */}
+        <button
+          type="button"
+          title={e.time}
+          aria-label={`${stamp(e.time)}: show the details`}
+          onClick={(ev) => {
+            ev.stopPropagation()
+            onOpen()
+          }}
+          className="state-layer cursor-pointer rounded-[var(--radius-md3-s)] border-0 bg-transparent p-0 text-left text-inherit hover:underline"
+        >
+          {stamp(e.time)}
+        </button>
       </Cell>
       {!host && (
         <Cell>
@@ -175,7 +187,8 @@ export function Detail({ e, onClose }: { e: LogEntry; onClose: () => void }) {
 
 /** The newest few, for the overview: follows the log, links to it. */
 export function RecentRequests() {
-  const { rows, error } = useLog(false)
+  // The overview shows a handful: it asks for few, not the log page's 500.
+  const { rows, error } = useLog(false, { tail: 20, keep: 20 })
   // As many rows as fit the height left (a row is 48 px, 2 px apart).
   const box = useRef<HTMLDivElement>(null)
   const [fits, setFits] = useState(8)

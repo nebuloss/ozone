@@ -7,7 +7,11 @@
 #
 # Downloads the release archive for this machine, checks its SHA-256 against
 # the published checksum file, and installs ozone (the agent) into
-# PREFIX/bin. Nothing else is written unless --systemd or --openrc is given.
+# PREFIX/bin, keeping the binary it replaces as ozone.prev (README,
+# "Rolling back"). Nothing else is written unless --systemd or --openrc is
+# given. The services are restarted only when something changed: the same
+# release installed again (builds are reproducible: the same bytes) with
+# the same units leaves them running.
 #
 # Environment:
 #   OZONE_VERSION   tag to install, e.g. v0.1.0     (default: latest release)
@@ -69,7 +73,7 @@ while [ $# -gt 0 ]; do
 		PREFIX="$1"
 		;;
 	-h | --help)
-		sed -n '3,31p' "$0" | sed 's/^# \{0,1\}//'
+		sed -n '3,35p' "$0" | sed 's/^# \{0,1\}//'
 		exit 0
 		;;
 	*) die "unknown option: $1 (try --help)" ;;
@@ -117,7 +121,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
 		done
 		$SUDO rm -f "$INITD" "$UI_INITD"
 	fi
-	for b in $BINARIES; do $SUDO rm -f "$PREFIX/bin/$b"; done
+	for b in $BINARIES; do $SUDO rm -f "$PREFIX/bin/$b" "$PREFIX/bin/$b.prev"; done
 	say "ozone removed; $STATE is kept"
 	exit 0
 fi
@@ -156,11 +160,35 @@ curl -fsSL -o "$TMP/checksums.txt" "$BASE_URL/ozone_${VERSION}_checksums.txt"
 	die "checksum mismatch for $name.tar.gz"
 tar -C "$TMP" -xzf "$TMP/$name.tar.gz"
 
+# CHANGED: anything the services run was written, so they restart.
+CHANGED=0
 $SUDO mkdir -p "$PREFIX/bin"
 for b in $BINARIES; do
-	$SUDO install -m 0755 "$TMP/$name/$b" "$PREFIX/bin/$b"
+	dest="$PREFIX/bin/$b"
+	if $SUDO test -f "$dest" && $SUDO cmp -s "$TMP/$name/$b" "$dest"; then
+		say "ozone $VERSION is already installed in $PREFIX/bin"
+		continue
+	fi
+	# The binary being replaced, to go back to (with the database's
+	# .pre-v copy when the upgrade migrated it).
+	if $SUDO test -f "$dest"; then
+		$SUDO cp -p "$dest" "$dest.prev"
+	fi
+	$SUDO install -m 0755 "$TMP/$name/$b" "$dest"
+	CHANGED=1
+	say "installed ozone $VERSION into $PREFIX/bin (the previous one is $dest.prev)"
 done
-say "installed ozone $VERSION into $PREFIX/bin"
+
+# put SRC DEST: copy SRC to DEST unless DEST already holds exactly that.
+# Not at the end of a pipeline: that runs in a subshell, and CHANGED would
+# be lost.
+put() {
+	if $SUDO test -f "$2" && $SUDO cmp -s "$1" "$2"; then
+		return 0
+	fi
+	$SUDO tee "$2" <"$1" >/dev/null
+	CHANGED=1
+}
 
 # The ozone user and the directories both services share.
 setup_user_and_dirs() {
@@ -207,35 +235,47 @@ if [ "$WITH_OPENRC" -eq 1 ]; then
 	need rc-update
 	setup_user_and_dirs
 	for svc in "$SERVICE" "$SERVICE-ui"; do
-		sed "s#/usr/local/bin/#$PREFIX/bin/#g" "$TMP/$name/deploy/openrc/$svc" |
-			$SUDO tee "/etc/init.d/$svc" >/dev/null
+		sed "s#/usr/local/bin/#$PREFIX/bin/#g" "$TMP/$name/deploy/openrc/$svc" >"$TMP/$svc.initd"
+		put "$TMP/$svc.initd" "/etc/init.d/$svc"
 		$SUDO chmod 0755 "/etc/init.d/$svc"
 		$SUDO rc-update add "$svc" default >/dev/null
 	done
 	if [ -n "$CERT_GROUP" ]; then
 		# OpenRC starts the services with the user's groups (initgroups).
-		if command -v usermod >/dev/null 2>&1; then
-			$SUDO usermod -a -G "$CERT_GROUP" "$SERVICE_USER"
-		else
-			$SUDO addgroup "$SERVICE_USER" "$CERT_GROUP"
+		if ! id -nG "$SERVICE_USER" | tr ' ' '\n' | grep -qx "$CERT_GROUP"; then
+			if command -v usermod >/dev/null 2>&1; then
+				$SUDO usermod -a -G "$CERT_GROUP" "$SERVICE_USER"
+			else
+				$SUDO addgroup "$SERVICE_USER" "$CERT_GROUP"
+			fi
+			CHANGED=1
 		fi
 		say "both services read the certificates through group $CERT_GROUP"
 	fi
-	$SUDO rc-service "$SERVICE" restart >/dev/null
-	if $SUDO test -f /etc/ozone/config.yaml; then
-		$SUDO rc-service "$SERVICE-ui" restart >/dev/null
+	if [ "$CHANGED" -eq 1 ]; then
+		$SUDO rc-service "$SERVICE" restart >/dev/null
+		if $SUDO test -f /etc/ozone/config.yaml; then
+			$SUDO rc-service "$SERVICE-ui" restart >/dev/null
+		fi
+		say "$SERVICE and $SERVICE-ui added to the default runlevel and (re)started"
+	else
+		# Started if they were stopped, left alone if running.
+		$SUDO rc-service "$SERVICE" start >/dev/null 2>&1 || true
+		if $SUDO test -f /etc/ozone/config.yaml; then
+			$SUDO rc-service "$SERVICE-ui" start >/dev/null 2>&1 || true
+		fi
+		say "nothing changed: $SERVICE and $SERVICE-ui not restarted"
 	fi
-	say "$SERVICE and $SERVICE-ui added to the default runlevel and (re)started"
 	next_steps "rc-service $SERVICE-ui restart"
 fi
 
 if [ "$WITH_SYSTEMD" -eq 1 ]; then
 	need systemctl
 	setup_user_and_dirs
-	sed "s#/usr/local/bin/#$PREFIX/bin/#g" "$TMP/$name/deploy/$SERVICE.service" |
-		$SUDO tee "$UNIT" >/dev/null
-	sed "s#/usr/local/bin/#$PREFIX/bin/#g" "$TMP/$name/deploy/$SERVICE-ui.service" |
-		$SUDO tee "$UI_UNIT" >/dev/null
+	sed "s#/usr/local/bin/#$PREFIX/bin/#g" "$TMP/$name/deploy/$SERVICE.service" >"$TMP/unit"
+	put "$TMP/unit" "$UNIT"
+	sed "s#/usr/local/bin/#$PREFIX/bin/#g" "$TMP/$name/deploy/$SERVICE-ui.service" >"$TMP/ui-unit"
+	put "$TMP/ui-unit" "$UI_UNIT"
 	if [ -n "$CERT_GROUP" ]; then
 		for u in "$UNIT" "$UI_UNIT"; do
 			$SUDO mkdir -p "$u.d"
@@ -243,15 +283,22 @@ if [ "$WITH_SYSTEMD" -eq 1 ]; then
 				"# Written by install.sh --cert-group: the certificates are read" \
 				"# through this group (Certimate's files are root:root 0640 in an" \
 				"# unprivileged container's bind mount)." \
-				"SupplementaryGroups=$CERT_GROUP" | $SUDO tee "$u.d/certs.conf" >/dev/null
+				"SupplementaryGroups=$CERT_GROUP" >"$TMP/certs.conf"
+			put "$TMP/certs.conf" "$u.d/certs.conf"
 		done
 		say "both units read the certificates through group $CERT_GROUP"
 	fi
 	$SUDO systemctl daemon-reload
 	$SUDO systemctl enable "$SERVICE.service" "$SERVICE-ui.service" >/dev/null
-	$SUDO systemctl restart "$SERVICE.service"
-	# Skipped by systemd until config.yaml exists.
-	$SUDO systemctl restart "$SERVICE-ui.service"
-	say "$SERVICE.service and $SERVICE-ui.service enabled and (re)started"
+	if [ "$CHANGED" -eq 1 ]; then
+		$SUDO systemctl restart "$SERVICE.service"
+		# Skipped by systemd until config.yaml exists.
+		$SUDO systemctl restart "$SERVICE-ui.service"
+		say "$SERVICE.service and $SERVICE-ui.service enabled and (re)started"
+	else
+		# Started if they were stopped, left alone if running.
+		$SUDO systemctl start "$SERVICE.service" "$SERVICE-ui.service"
+		say "nothing changed: $SERVICE.service and $SERVICE-ui.service not restarted"
+	fi
 	next_steps "systemctl restart $SERVICE-ui"
 fi

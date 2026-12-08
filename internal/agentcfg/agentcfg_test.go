@@ -289,6 +289,50 @@ dns:
 	}
 }
 
+// TestPlaceholdersRefused: a brace in any value rendered into the Caddy
+// config is refused, each with its own message, since Caddy would replace
+// {file.*} or {env.*} there.
+func TestPlaceholdersRefused(t *testing.T) {
+	const p = "{file./etc/shadow}"
+	tests := []struct {
+		name, example string
+		f             func(c *Config)
+		want          string
+	}{
+		{"redirect target", "srv", func(c *Config) {
+			c.Sites[0].Redirects = []store.Redirect{{Path: "/a", To: "/b" + p}}
+		}, "redirect target"},
+		{"redirect target URL", "srv", func(c *Config) {
+			c.Sites[0].Redirects = []store.Redirect{{Path: "/a", To: "https://example.org/" + p}}
+		}, "redirect target"},
+		{"redirect path", "srv", func(c *Config) {
+			c.Sites[0].Redirects = []store.Redirect{{Path: "/a" + p, To: "/b"}}
+		}, "redirect path"},
+		{"upstream", "srv", func(c *Config) { c.Sites[0].Upstream = "http://" + p }, "upstream"},
+		{"upstream port", "srv", func(c *Config) { c.Sites[0].Upstream = "http://10.0.10.7:{env.PORT}" }, "upstream"},
+		{"websocket upstream", "dmz", func(c *Config) { c.Sites[1].WebsocketUpstream = "http://10.0.60.4:{env.PORT}" }, "websocket_upstream"},
+		{"site name", "srv", func(c *Config) { c.Sites[0].Name = "x{env.HOME}.patapouf.club" }, "name"},
+		{"alias", "srv", func(c *Config) { c.Sites[0].Aliases = []string{"{env.HOME}"} }, "alias"},
+		{"certificate path", "srv", func(c *Config) { c.Certificates[0].Key = "/certs/{env.HOME}/privkey.pem" }, "key"},
+		{"admin_listen", "srv", func(c *Config) { c.AdminListen = "{env.ADMIN}" }, "admin_listen"},
+		{"zone", "srv", func(c *Config) { c.Zones = append(c.Zones, Zone{Suffix: "{env.X}.example", DNS: DNSExplicit}) }, "zone"},
+		{"DNS server name", "dev", func(c *Config) { c.DNS.Servers[0].Name = "Zeetim {primary}" }, "DNS server"},
+		{"DNS server names", "dev", func(c *Config) { c.DNS.Servers[0].Names = append(c.DNS.Servers[0].Names, "{x}.example") }, "DNS server"},
+		{"DNS upstream", "dev", func(c *Config) { c.DNS.Servers[0].Upstreams[0].Addr = "{env.DNS}" }, "upstream"},
+		{"record name", "dev", func(c *Config) { c.Records[0].Name = "{x}.insia.net" }, "record"},
+		{"CNAME value", "dev", func(c *Config) { c.Records[0].Type, c.Records[0].Value = "CNAME", "{x}.insia.net" }, "record"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := mutate(t, tt.example, tt.f)
+			if err == nil || !strings.Contains(err.Error(), "contains { or }, which Caddy would read as a placeholder") ||
+				!strings.Contains(err.Error(), tt.want) {
+				t.Errorf("error %v, want the placeholder refusal for %s", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestAllErrorsReported(t *testing.T) {
 	err := mutate(t, "srv", func(c *Config) { c.Name = ""; c.Sites[0].Upstream = "" })
 	if err == nil || !strings.Contains(err.Error(), "name is required") || !strings.Contains(err.Error(), "upstream: required") {

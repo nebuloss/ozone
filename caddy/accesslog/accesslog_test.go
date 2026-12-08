@@ -40,6 +40,46 @@ func TestEmpty(t *testing.T) {
 	}
 }
 
+// TestHostAndNewest: a quiet host's entries are found among a busy one's,
+// before the limit applies, and Newest takes the tail, still oldest first.
+func TestHostAndNewest(t *testing.T) {
+	b := newBuffer(10)
+	for i := range 9 {
+		host := "busy.test"
+		if i == 1 || i == 4 || i == 6 {
+			host = "Quiet.test"
+		}
+		b.add(Entry{Kind: "http", Host: host})
+	}
+	ctx := context.Background()
+	if p := b.query(ctx, Query{Host: "quiet.test", Limit: 2}); !equal(seqs(p), []uint64{2, 5}) || p.Last != 9 {
+		t.Errorf("oldest 2: %v last %d", seqs(p), p.Last)
+	}
+	if p := b.query(ctx, Query{Host: "quiet.test", Limit: 2, Newest: true}); !equal(seqs(p), []uint64{5, 7}) {
+		t.Errorf("newest 2: %v", seqs(p))
+	}
+	if p := b.query(ctx, Query{Limit: 3, Newest: true}); !equal(seqs(p), []uint64{7, 8, 9}) {
+		t.Errorf("newest 3 of all: %v", seqs(p))
+	}
+	if p := b.query(ctx, Query{Host: "quiet.test", After: 7}); len(p.Entries) != 0 || p.Last != 9 {
+		t.Errorf("nothing after 7: %v", seqs(p))
+	}
+	// A waiting reader isn't woken by another host's entry.
+	done := make(chan Page, 1)
+	go func() { done <- b.query(ctx, Query{Host: "quiet.test", After: 9, Wait: 5 * time.Second}) }()
+	time.Sleep(20 * time.Millisecond)
+	b.add(Entry{Kind: "http", Host: "busy.test"})
+	b.add(Entry{Kind: "http", Host: "quiet.test"})
+	select {
+	case p := <-done:
+		if !equal(seqs(p), []uint64{11}) {
+			t.Errorf("woken with %v", seqs(p))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("waiting reader never woke")
+	}
+}
+
 func TestRingPaging(t *testing.T) {
 	b := newBuffer(4)
 	for i := range 6 {

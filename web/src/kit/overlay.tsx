@@ -6,7 +6,14 @@ import { Banner } from './display'
 
 /* What opens over a page: dialogs and snackbars, and running an action that may fail. */
 
-/** A modal dialog: Escape and a click on the scrim close it. */
+/** What Tab moves through inside a dialog. */
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/**
+ * A modal dialog: Escape and a click on the scrim close it, and Tab stays
+ * inside. With alert it is a confirmation (role alertdialog), which opens
+ * on its first action, Cancel, so that Enter alone doesn't remove anything.
+ */
 export function Dialog({
   title,
   children,
@@ -14,6 +21,7 @@ export function Dialog({
   onClose,
   tone,
   wide,
+  alert,
 }: {
   title: string
   children: ReactNode
@@ -21,32 +29,76 @@ export function Dialog({
   onClose: () => void
   tone?: 'danger'
   wide?: boolean
+  alert?: boolean
 }) {
   const panel = useRef<HTMLDivElement>(null)
+  const body = useRef<HTMLDivElement>(null)
+  const buttons = useRef<HTMLDivElement>(null)
+  // Callers pass a new onClose on every render (a live page re-renders
+  // every few seconds): kept here, so the effect below runs once, when
+  // the dialog opens, and doesn't take focus back from a field being typed in.
+  const close = useRef(onClose)
+  close.current = onClose
+  const isAlert = useRef(alert)
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null
-    // A field that asked for focus keeps it; otherwise the main action has it.
-    if (!panel.current?.contains(document.activeElement)) panel.current?.querySelector<HTMLElement>('button:last-of-type')?.focus()
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    // A field that asked for focus (autoFocus) keeps it. Otherwise: a
+    // confirmation's first action; the first field; the main (last) action.
+    if (!panel.current?.contains(document.activeElement)) {
+      const actions = [...(buttons.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])]
+      const field = body.current?.querySelector<HTMLElement>('input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled])')
+      const first = isAlert.current ? actions[0] : (field ?? actions[actions.length - 1])
+      const target = first ?? panel.current
+      target?.focus()
+    }
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        close.current()
+        return
+      }
+      if (e.key !== 'Tab' || !panel.current) return
+      // Focus trap: Tab past the last control comes back to the first, and
+      // Shift+Tab before the first goes to the last.
+      const all = [...panel.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null || el === document.activeElement)
+      if (all.length === 0) {
+        e.preventDefault()
+        panel.current.focus()
+        return
+      }
+      const at = document.activeElement
+      const inside = panel.current.contains(at)
+      if (e.shiftKey && (!inside || at === all[0] || at === panel.current)) {
+        e.preventDefault()
+        all[all.length - 1].focus()
+      } else if (!e.shiftKey && (!inside || at === all[all.length - 1])) {
+        e.preventDefault()
+        all[0].focus()
+      }
+    }
     document.addEventListener('keydown', key)
     return () => {
       document.removeEventListener('keydown', key)
-      prev?.focus()
+      prev?.focus({ preventScroll: true })
     }
-  }, [onClose])
+  }, [])
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-6 [animation:fade_150ms]" onMouseDown={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-6 [animation:fade_150ms]" onMouseDown={() => close.current()}>
       <div
         ref={panel}
-        role="alertdialog"
+        role={alert ? 'alertdialog' : 'dialog'}
         aria-modal="true"
         aria-label={title}
+        tabIndex={-1}
         onMouseDown={(e) => e.stopPropagation()}
-        className={`w-full ${wide ? 'max-w-[720px]' : 'max-w-[420px]'} max-h-[90dvh] overflow-y-auto rounded-[var(--radius-md3-xl)] bg-surface-high p-6 shadow-xl [animation:rise_200ms_cubic-bezier(.2,0,0,1)]`}
+        className={`w-full ${wide ? 'max-w-[720px]' : 'max-w-[420px]'} max-h-[90dvh] overflow-y-auto rounded-[var(--radius-md3-xl)] bg-surface-high p-6 shadow-xl outline-none [animation:rise_200ms_cubic-bezier(.2,0,0,1)]`}
       >
         <h2 className={`m-0 mb-4 break-all text-2xl font-normal ${tone === 'danger' ? 'text-error' : ''}`}>{title}</h2>
-        <div className="text-on-surface-variant">{children}</div>
-        <div className="mt-6 flex flex-wrap justify-end gap-2">{actions}</div>
+        <div ref={body} className="text-on-surface-variant">
+          {children}
+        </div>
+        <div ref={buttons} className="mt-6 flex flex-wrap justify-end gap-2">
+          {actions}
+        </div>
       </div>
     </div>,
     document.body,
@@ -136,6 +188,7 @@ export function useConfirm() {
     <Dialog
       title={state.title}
       tone="danger"
+      alert
       onClose={close}
       actions={
         <>

@@ -37,6 +37,13 @@ start_pre() {
 	# before DHCP: the 2026-12-07 outage). A host that refuses it still
 	# starts the agent.
 	sysctl -q -w net.ipv4.ip_nonlocal_bind=1 net.ipv6.ip_nonlocal_bind=1 2>/dev/null || true
+	# A certificate whose files no longer load (a key deleted, a renewal
+	# caught half-written) makes Caddy refuse the whole autosaved config,
+	# and the agent would exit at every start, DNS with it: take it out
+	# first, as the agent's user (its groups decide what it can read).
+	# start_post's apply then renders the configuration afresh.
+	su -s /bin/sh ozone -c "$command prestart --autosave $XDG_CONFIG_HOME/caddy/autosave.json" ||
+		ewarn "ozone prestart failed: the agent resumes its last config as it is"
 }
 
 start_post() {

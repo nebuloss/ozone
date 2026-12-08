@@ -6,11 +6,13 @@ import (
 	"os"
 	"time"
 
+	"github.com/caddyserver/caddy/v2"
 	caddycmd "github.com/caddyserver/caddy/v2/cmd"
 	"github.com/spf13/cobra"
 
 	"github.com/nebuloss/ozone/internal/agentcfg"
 	"github.com/nebuloss/ozone/internal/agentcmd"
+	"github.com/nebuloss/ozone/internal/store"
 )
 
 func init() {
@@ -34,6 +36,55 @@ func init() {
 			"DNS forwarders and upstreams become DNS servers, to rename in the web UI. The database must hold no configuration yet (or this one). "+
 			"Nothing is written unless the result validates. Run `ozone apply` afterwards.",
 		func(ctx context.Context, path string) error { return agentcmd.Import(ctx, path, os.Stdout) })
+}
+
+func init() {
+	caddycmd.RegisterCommand(caddycmd.Command{
+		Name:  "prestart",
+		Usage: "[--autosave <file>]",
+		Short: "Make the autosaved config safe for run --resume",
+		Long: "Removes from Caddy's autosaved config (what `ozone run --resume` starts from) the certificates whose files don't load, " +
+			"so a missing or unreadable key costs their sites HTTPS instead of stopping the agent, DNS and every other site with it. " +
+			"The services run it before the agent starts, as the agent's user; the `ozone apply` after the start renders the configuration afresh.",
+		CobraFunc: func(cmd *cobra.Command) {
+			cmd.Flags().String("autosave", caddy.ConfigAutosavePath, "Caddy's autosaved config")
+			cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+				autosave, _ := cmd.Flags().GetString("autosave")
+				return agentcmd.Prestart(autosave, os.Stderr)
+			}
+		},
+	})
+	caddycmd.RegisterCommand(caddycmd.Command{
+		Name:  "backup",
+		Usage: "[--config <config.yaml>] [<file>]",
+		Short: "Copy the database",
+		Long: "Writes a consistent copy of the database (SQLite's VACUUM INTO, safe while the web UI writes) to <file>, " +
+			"by default next to the database: ozone.db.backup-<UTC time>. The copy is 0600, like the database. " +
+			"To restore one, stop ozone-ui and copy it over the database.",
+		CobraFunc: func(cmd *cobra.Command) {
+			cmd.Flags().StringP("config", "c", agentcfg.DefaultConfig, "the agent's config.yaml (it names the database)")
+			cmd.Args = cobra.MaximumNArgs(1)
+			cmd.RunE = func(cmd *cobra.Command, args []string) error {
+				config, _ := cmd.Flags().GetString("config")
+				f, err := agentcfg.LoadFile(config)
+				if err != nil {
+					return err
+				}
+				dest := ""
+				if len(args) == 1 {
+					dest = args[0]
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+				defer cancel()
+				dest, err = store.Backup(ctx, f.DatabasePath(), dest, time.Now())
+				if err != nil {
+					return err
+				}
+				fmt.Printf("database %s copied to %s\n", f.DatabasePath(), dest)
+				return nil
+			}
+		},
+	})
 }
 
 func register(name, short, long string, run func(ctx context.Context, path string) error) {

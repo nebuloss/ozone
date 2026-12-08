@@ -12,9 +12,10 @@
 //	GET /ozone/dial?addr=HOST:PORT       can the agent open TCP to an upstream
 //	GET /ozone/certificate?sni=NAME&addr=IP:443
 //	                                     the certificate the agent serves for NAME
-//	GET /ozone/logs?after=SEQ&limit=N&wait=DURATION
+//	GET /ozone/logs?after=SEQ&limit=N&wait=DURATION&host=H
 //	                                     recent HTTP requests and DNS queries
-//	                                     (caddy/accesslog), long-polled
+//	                                     (caddy/accesslog), long-polled; with
+//	                                     tail=N instead of limit, the newest N
 package agentapi
 
 import (
@@ -254,8 +255,9 @@ const (
 )
 
 // logs returns the live log entries after Seq after (default 0), at most
-// limit (default 500, at most 2000). With wait (a Go duration, at most
-// 30s) and nothing new, it holds the request until an entry arrives.
+// limit (default 500, at most 2000); with tail=N instead, the newest N.
+// With host, only that name's entries count. With wait (a Go duration, at
+// most 30s) and nothing new, it holds the request until an entry arrives.
 func logs(r *http.Request) (any, error) {
 	q := r.URL.Query()
 	var after uint64
@@ -266,23 +268,39 @@ func logs(r *http.Request) (any, error) {
 		}
 		after = n
 	}
-	limit := logsLimit
-	if v := q.Get("limit"); v != "" {
-		n, err := strconv.Atoi(v)
+	count := func(name string) (int, error) {
+		n, err := strconv.Atoi(q.Get(name))
 		if err != nil || n < 1 {
-			return nil, badRequest("limit must be a positive number")
+			return 0, badRequest("%s must be a positive number", name)
 		}
-		limit = min(n, logsMaxLimit)
+		return min(n, logsMaxLimit), nil
 	}
-	var wait time.Duration
+	read := accesslog.Query{After: after, Limit: logsLimit, Host: q.Get("host")}
+	if q.Has("limit") && q.Has("tail") {
+		return nil, badRequest("limit and tail don't go together")
+	}
+	if q.Has("limit") {
+		n, err := count("limit")
+		if err != nil {
+			return nil, err
+		}
+		read.Limit = n
+	}
+	if q.Has("tail") {
+		n, err := count("tail")
+		if err != nil {
+			return nil, err
+		}
+		read.Limit, read.Newest = n, true
+	}
 	if v := q.Get("wait"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil || d < 0 {
 			return nil, badRequest("wait must be a duration such as 25s")
 		}
-		wait = min(d, logsMaxWait)
+		read.Wait = min(d, logsMaxWait)
 	}
-	return accesslog.Since(r.Context(), after, limit, wait), nil
+	return accesslog.Read(r.Context(), read), nil
 }
 
 // Interface guards.

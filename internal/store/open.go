@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 
 	_ "modernc.org/sqlite" // the "sqlite" driver
 )
@@ -162,13 +161,7 @@ func create(path string) error {
 		return err
 	}
 	f.Close()
-	if os.Geteuid() == 0 {
-		if st, err := os.Stat(dir); err == nil {
-			if sys, ok := st.Sys().(*syscall.Stat_t); ok && sys.Uid != 0 {
-				_ = os.Chown(path, int(sys.Uid), int(sys.Gid))
-			}
-		}
-	}
+	giveToDirOwner(path)
 	return nil
 }
 
@@ -185,6 +178,14 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 	if v > len(ms) {
 		return fmt.Errorf("schema %d is newer than this ozone (%d)", v, len(ms))
+	}
+	// A copy first, so an upgrade can be undone: the previous binary
+	// can't read the new schema (README, "Rolling back"). A new, empty
+	// database (version 0) has nothing to keep.
+	if v > 0 && v < len(ms) {
+		if err := s.backupBeforeMigration(ctx, v, len(ms)); err != nil {
+			return err
+		}
 	}
 	for _, m := range ms[v:] {
 		tx, err := s.db.BeginTx(ctx, nil)

@@ -106,10 +106,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	client := clientOf(r)
-	if s.sessions.locked(client) {
-		writeError(w, http.StatusTooManyRequests, "Too many failed attempts; wait 15 minutes.")
+	if err := s.sessions.begin(client); err != nil {
+		writeError(w, http.StatusTooManyRequests, err.Error())
 		return
 	}
+	failed := false
+	defer func() { s.sessions.end(client, failed) }()
 	a, err := s.cfg.Store.Admin(r.Context())
 	if errors.Is(err, store.ErrNoAdmin) {
 		writeError(w, http.StatusConflict, "There is no account yet: run ozone passwd on the agent.")
@@ -123,7 +125,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	// when a client still sends one, must be that account's.
 	userOK := in.User == "" || in.User == a.User
 	if !passwordMatches(a.Hash, in.Password) || !userOK {
-		s.sessions.failed(client)
+		// Counted when the attempt ends, after the backoff: until then
+		// it holds its place as a pending attempt.
+		failed = true
 		s.cfg.Logger.Warn("failed login", "client", client)
 		time.Sleep(failureBackoff)
 		writeError(w, http.StatusUnauthorized, "Wrong password.")

@@ -67,12 +67,15 @@ ozone import    # move zones, dns and sites into the database (the file keeps it
 ozone check     # validate the configuration, file and database together
 ozone apply     # load it into the running agent (whole, or not at all)
 ozone status    # served certificate, DNS answers, upstreams and DNS servers
+ozone backup    # a copy of the database (see "Backups and rolling back")
 ```
 
 `check`, `apply` and `status` only read the database (`mode=ro`), so they
 can run as root next to the UI. `ozone.service` runs `ozone run --resume`
 (the last applied config) and applies the configuration again after a
-restart.
+restart. Before it starts, `ozone prestart` takes out of that saved config
+any certificate whose files no longer load (see below): Caddy would refuse
+the whole config and the agent, DNS included, wouldn't start.
 
 ### config.yaml
 
@@ -88,6 +91,14 @@ ui: {name: ozone.dev.patapouf.club, certificate: dev}   # optional, see "The web
 A certificate is a name and the paths of its two files (Certimate's);
 ozone only points at them. A site picks one to be served over HTTPS (HTTP
 then redirects to it), or none for plain HTTP.
+
+A certificate whose files don't load (missing, unreadable by the `ozone`
+user, or not a matching pair) is left out of what `apply`, the UI and the
+start load, with the HTTPS side of its sites: they are never served over
+plain HTTP instead (HTTP still redirects them; the handshake then fails),
+their names keep their DNS records, and DNS and every other site go on.
+`ozone check` warns, and `ozone status` and the UI's checks report the
+certificate and its sites. Once the files are back, run `ozone apply`.
 
 A site can have **aliases**, other names redirected (308, path kept) to
 its own: a single label such as `pdf`, answered as `http://pdf/` (clients
@@ -191,6 +202,41 @@ first address (or `server_name`); rename them in the UI. The zones become
 zones as they were; each static record goes into a group named after its
 parent domain (`hermes.insia.net` → `insia.net`), shared by the records
 of that domain.
+
+### Backups and rolling back
+
+```sh
+ozone backup                      # /var/lib/ozone/ozone.db.backup-<UTC time>
+ozone backup /root/ozone.db.copy  # or anywhere
+```
+
+The copy is consistent while the UI writes (SQLite's `VACUUM INTO`), 0600
+like the database. To restore one, stop `ozone-ui`, copy it over
+`ozone.db`, and start it again.
+
+Upgrades keep what is needed to go back:
+
+- `install.sh` keeps the binary it replaces as `/usr/local/bin/ozone.prev`.
+  Installing the release already there changes nothing and restarts
+  nothing.
+- Before a new release migrates the database to a newer schema, it copies
+  it as `ozone.db.pre-v<new schema>` (the last three are kept). An older
+  binary refuses a newer schema, so going back takes both:
+
+```sh
+rc-service ozone-ui stop                     # systemctl stop ozone-ui
+cp /usr/local/bin/ozone.prev /usr/local/bin/ozone
+ls /var/lib/ozone/ozone.db.pre-v*            # the newest one, if the upgrade migrated
+cp -p /var/lib/ozone/ozone.db.pre-v8 /var/lib/ozone/ozone.db   # owner ozone, 0600
+rm -f /var/lib/ozone/ozone.db-wal /var/lib/ozone/ozone.db-shm
+rc-service ozone restart && rc-service ozone-ui start
+```
+
+The `-wal` and `-shm` files belong to the newer database: left there, they
+would be replayed into the copy. Changes made in the UI since the upgrade
+are lost with it. The units and init scripts of the newer release stay;
+they tolerate an older binary (`ozone prestart`, which it may lack, is
+allowed to fail).
 
 ## Release
 

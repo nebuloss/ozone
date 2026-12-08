@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { type LogEntry } from '../../api'
 import { Banner, Chip, Empty, PageHeader, SearchField, Segmented, Spinner, TextButton, TonalButton, useLive } from '../../kit'
 import { Detail, Row, statusOf, toneOf, type Narrow } from './table'
-import { Freshness, useLog } from './use-log'
+import { Freshness, LOG_TAIL, useLog } from './use-log'
 
 /*
  * The agent's requests and DNS queries, as they happen: claudication's
@@ -16,7 +16,9 @@ type Outcome = 'all' | 'errors'
 
 export function Logs({ host }: { host?: string }) {
   const [paused, setPaused] = useState(false)
-  const { rows, error, waiting, clearWaiting, updatedAt, refreshing } = useLog(paused)
+  // A site's page asks for its own requests: the newest 500 of all hosts
+  // may hold none of a quiet site's.
+  const { rows, error, waiting, clearWaiting, updatedAt, refreshing } = useLog(paused, { host })
   // While paused, the rows on screen stay as they were: new ones are held.
   const [frozen, setFrozen] = useState<LogEntry[] | null>(null)
   const [kind, setKind] = useState<Kind>(host ? 'http' : 'all')
@@ -37,7 +39,6 @@ export function Logs({ host }: { host?: string }) {
     const needle = q.trim().toLowerCase()
     return list.filter(
       (e) =>
-        (host === undefined || e.host === host) &&
         (kind === 'all' || e.kind === kind) &&
         (outcome === 'all' || toneOf(e) === 'bad' || toneOf(e) === 'warn') &&
         narrow.every((n) => (n.field === 'status' ? statusOf(e) === n.value : e[n.field] === n.value)) &&
@@ -47,7 +48,7 @@ export function Logs({ host }: { host?: string }) {
           (e.uri ?? '').toLowerCase().includes(needle) ||
           (e.user_agent ?? '').toLowerCase().includes(needle)),
     )
-  }, [rows, frozen, paused, host, kind, outcome, narrow, q])
+  }, [rows, frozen, paused, kind, outcome, narrow, q])
 
   const add = (n: Narrow) =>
     setNarrow((list) => (list.some((x) => x.field === n.field && x.value === n.value) ? list : [...list.filter((x) => x.field !== n.field), n]))
@@ -63,8 +64,8 @@ export function Logs({ host }: { host?: string }) {
         title={host ? 'Requests' : 'Requests and queries'}
         subtitle={
           host
-            ? `What clients asked ${host}, newest first, as it happens.`
-            : 'Every HTTP request the agent proxies and every DNS query it answers, newest first, as it happens. The agent keeps the last 5000 in memory.'
+            ? `What clients asked ${host}, newest first, as it happens: the newest ${LOG_TAIL} to begin with, out of the last 5000 requests and queries the agent keeps in memory.`
+            : `Every HTTP request the agent proxies and every DNS query it answers, newest first, as it happens: the newest ${LOG_TAIL} to begin with, out of the last 5000 the agent keeps in memory.`
         }
         actions={
           <>
@@ -118,9 +119,11 @@ export function Logs({ host }: { host?: string }) {
       {rows !== null &&
         (shown.length === 0 ? (
           <Empty>
-            {(rows ?? []).length === 0
-              ? 'Nothing logged since the agent started. Requests appear here the moment they are answered.'
-              : 'Nothing matches. New requests that do appear as they arrive.'}
+            {(rows ?? []).length > 0
+              ? 'Nothing matches. New requests that do appear as they arrive.'
+              : host
+                ? `Nothing logged for ${host} yet. Its requests appear here the moment they are answered.`
+                : 'Nothing logged since the agent started. Requests appear here the moment they are answered.'}
           </Empty>
         ) : (
           <>
@@ -147,7 +150,7 @@ export function Logs({ host }: { host?: string }) {
                 </tbody>
               </table>
             </div>
-            <p className="mt-3 mb-0 text-xs text-on-surface-variant" aria-live="polite">
+            <p className="mt-3 mb-0 text-xs text-on-surface-variant">
               {shown.length} shown · {lastMinute} in the last minute
             </p>
           </>

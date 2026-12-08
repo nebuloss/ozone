@@ -21,6 +21,14 @@ Group=ozone
 # `+`: as root, outside the sandbox below (ProtectKernelTunables); `-`: a
 # host that refuses it still starts the agent, with the old behaviour.
 ExecStartPre=+-/usr/sbin/sysctl -q -w net.ipv4.ip_nonlocal_bind=1 net.ipv6.ip_nonlocal_bind=1
+# A certificate whose files no longer load (a key deleted, a renewal caught
+# half-written) makes Caddy refuse the whole autosaved config: the agent
+# would exit at every start, DNS with it. prestart takes such certificates
+# out of it first, as the agent's user and groups (what Caddy can read);
+# their sites lose HTTPS until the files are back and `ozone apply` runs.
+# The apply below then renders the configuration afresh. `-`: a failure
+# resumes the last config as it is.
+ExecStartPre=-/usr/local/bin/ozone prestart
 ExecStart=/usr/local/bin/ozone run --resume
 # The configuration (/etc/ozone/config.yaml and the database the web UI
 # edits, /var/lib/ozone/ozone.db) is the source of truth: after a restart,

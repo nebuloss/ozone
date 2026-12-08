@@ -294,6 +294,16 @@ export const api = {
   lookup: (name: string, type: string, server?: number) =>
     request<Answer>('GET', `/api/dns/lookup?name=${enc(name)}&type=${enc(type)}` + (server === undefined ? '' : `&server=${server}`)),
   config: () => request<ConfigView>('GET', '/api/config'),
-  /** The newest entries, or with after those after it, oldest first. */
-  logs: (after?: number) => request<LogPage>('GET', '/api/logs' + (after === undefined ? '' : `?after=${after}`)),
+  /**
+   * The newest tail entries (default 500), or with after those after it,
+   * oldest first; with host, only that site's, filtered before the tail.
+   */
+  logs: ({ after, tail, host }: { after?: number; tail?: number; host?: string } = {}) => {
+    const q = new URLSearchParams()
+    if (after !== undefined) q.set('after', String(after))
+    else if (tail !== undefined) q.set('tail', String(tail))
+    if (host) q.set('host', host)
+    const s = q.toString()
+    return request<LogPage>('GET', '/api/logs' + (s ? `?${s}` : ''))
+  },
 }

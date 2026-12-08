@@ -128,7 +128,26 @@ func TestLogs(t *testing.T) {
 	if err != nil || !strings.Contains(w.Body.String(), `"entries":[]`) || time.Since(start) < 50*time.Millisecond {
 		t.Errorf("wait: %s %v", w.Body, err)
 	}
-	for _, q := range []string{"after=-1", "limit=0", "limit=x", "wait=forever", "wait=-1s"} {
+	// host counts before tail: the newest of that host's, however busy the rest.
+	accesslog.Add(accesslog.Entry{Kind: "http", Client: "10.0.10.5", Host: "quiet.agentapi.test"})
+	for range 3 {
+		accesslog.Add(accesslog.Entry{Kind: "dns", Client: "10.0.10.5", Host: "agentapi.test"})
+	}
+	w, err = call(t, http.MethodGet, "/ozone/logs?after="+strconv.FormatUint(before, 10)+"&host=quiet.agentapi.test&tail=5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil || len(p.Entries) != 1 || p.Entries[0].Host != "quiet.agentapi.test" || p.Last != before+7 {
+		t.Errorf("host: %s", w.Body)
+	}
+	w, err = call(t, http.MethodGet, "/ozone/logs?after="+strconv.FormatUint(before, 10)+"&tail=2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil || len(p.Entries) != 2 || p.Entries[0].Seq != before+6 {
+		t.Errorf("tail: %s", w.Body)
+	}
+	for _, q := range []string{"after=-1", "limit=0", "limit=x", "tail=0", "limit=1&tail=1", "wait=forever", "wait=-1s"} {
 		if _, err := call(t, http.MethodGet, "/ozone/logs?"+q); status(err) != http.StatusBadRequest {
 			t.Errorf("%s: %v", q, err)
 		}

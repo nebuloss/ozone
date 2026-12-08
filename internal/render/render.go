@@ -22,9 +22,28 @@ import (
 type obj = map[string]any
 
 // Agent renders the full Caddy config of the agent c describes.
-func Agent(c *agentcfg.Config) ([]byte, error) {
+func Agent(c *agentcfg.Config) ([]byte, error) { return AgentWithout(c, nil) }
+
+// AgentWithout renders c without the certificates named in skip: those
+// whose files can't be loaded. Caddy refuses a whole config when one of
+// its certificates doesn't load, DNS and every other site with it, so the
+// agent runs without them instead.
+//
+// The sites using one are left out of HTTPS, not served over plain HTTP:
+// their pages (the web UI's login among them) never cross the network in
+// clear. Plain HTTP still redirects them to HTTPS, where the handshake
+// fails for want of a certificate, and their names keep their DNS
+// records (zonedns answers the http app's hosts), so a client sees a
+// certificate error rather than a name that vanished, and nothing it
+// caches outlives the repair.
+func AgentWithout(c *agentcfg.Config, skip map[string]bool) ([]byte, error) {
 	apps := obj{}
-	certs := append([]*agentcfg.Certificate(nil), c.Certificates...)
+	var certs []*agentcfg.Certificate
+	for _, x := range c.Certificates {
+		if !skip[x.Name] {
+			certs = append(certs, x)
+		}
+	}
 	sort.Slice(certs, func(i, j int) bool { return certs[i].Name < certs[j].Name })
 	if len(certs) > 0 {
 		var files []obj
@@ -39,7 +58,7 @@ func Agent(c *agentcfg.Config) ([]byte, error) {
 	sites := append([]*agentcfg.Site(nil), c.Sites...)
 	sort.Slice(sites, func(i, j int) bool { return sites[i].Name < sites[j].Name })
 	if len(sites) > 0 {
-		apps["http"] = httpApp(c, certs, sites)
+		apps["http"] = httpApp(c, certs, sites, skip)
 	}
 	if c.DNS != nil {
 		apps["zonedns"] = dnsApp(c)
@@ -96,7 +115,7 @@ func logging(http bool) obj {
 // tag is the Caddy certificate tag of a named certificate.
 func tag(name string) string { return "ozone:" + name }
 
-func httpApp(c *agentcfg.Config, certs []*agentcfg.Certificate, sites []*agentcfg.Site) obj {
+func httpApp(c *agentcfg.Config, certs []*agentcfg.Certificate, sites []*agentcfg.Site, skip map[string]bool) obj {
 	var httpsRoutes, httpRoutes []obj
 	var toHTTPS []string
 	bySNI := map[string][]string{} // certificate -> its sites
@@ -106,14 +125,20 @@ func httpApp(c *agentcfg.Config, certs []*agentcfg.Certificate, sites []*agentcf
 			"handle":   []obj{{"handler": "subroute", "routes": siteRoutes(s)}},
 			"terminal": true,
 		}
+		// A site whose certificate is skipped keeps its redirect to HTTPS
+		// and nothing else: never its pages over plain HTTP.
+		served := s.HTTPS() && !skip[s.Certificate]
 		scheme := "http"
-		if s.HTTPS() {
-			scheme = "https"
-			httpsRoutes = append(httpsRoutes, route)
-			toHTTPS = append(toHTTPS, s.Name)
-			bySNI[s.Certificate] = append(bySNI[s.Certificate], s.Name)
-		} else {
+		switch {
+		case !s.HTTPS():
 			httpRoutes = append(httpRoutes, route)
+		case served:
+			httpsRoutes = append(httpsRoutes, route)
+			bySNI[s.Certificate] = append(bySNI[s.Certificate], s.Name)
+			fallthrough
+		default:
+			scheme = "https"
+			toHTTPS = append(toHTTPS, s.Name)
 		}
 		// Aliases redirect to the site's name, over plain HTTP straight to
 		// its scheme. A full name on an HTTPS site is answered over HTTPS
@@ -122,7 +147,7 @@ func httpApp(c *agentcfg.Config, certs []*agentcfg.Certificate, sites []*agentcf
 			to := scheme + "://" + s.Name + "{http.request.uri}"
 			httpRoutes = append(httpRoutes, redirect(s.Aliases, to))
 			full := s.FullAliases()
-			if s.HTTPS() && len(full) > 0 {
+			if served && len(full) > 0 {
 				httpsRoutes = append(httpsRoutes, redirect(full, to))
 				bySNI[s.Certificate] = append(bySNI[s.Certificate], full...)
 			}

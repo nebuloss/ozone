@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/nebuloss/ozone/internal/agentcfg"
 	"github.com/nebuloss/ozone/internal/agentcmd"
 	"github.com/nebuloss/ozone/internal/live"
 )
@@ -26,6 +28,11 @@ const (
 	streamLife = 30 * time.Minute
 	// How long one read of the agent's log waits for something new.
 	logWait = 25 * time.Second
+	// After the agent's log moved, how long the follower lets it run on
+	// before waiting again: the hub tells the tabs at most this often
+	// anyway, and a busy resolver would otherwise turn the follower into a
+	// loop of one read per entry.
+	logPace = 500 * time.Millisecond
 	// How much of the log a tab is shown when it opens.
 	logTail = 500
 	// How often config.yaml and the database are looked at.
@@ -94,13 +101,19 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, _ *session) {
 }
 
 // followLogs waits on the agent's log while a tab shows it, and says so
-// when something arrives. One read at a time, whatever the number of tabs.
+// when something arrives. One read at a time, whatever the number of tabs,
+// and at most one every logPace while entries keep coming.
 func (s *Server) followLogs(ctx context.Context) {
 	if s.cfg.Logs == nil {
 		return
 	}
 	var last uint64
 	boot := ""
+	// The agent's address, from the configuration as it was at version
+	// seen: read again only when the configuration changes (watchFiles and
+	// the UI's own changes say so), not on every turn.
+	var c *agentcfg.Config
+	var seen uint64
 	for ctx.Err() == nil {
 		if !s.hub.Watched(live.Logs) {
 			if !sleep(ctx, time.Second) {
@@ -108,22 +121,29 @@ func (s *Server) followLogs(ctx context.Context) {
 			}
 			continue
 		}
-		_, _, c, err := s.stored(ctx)
-		if err != nil {
-			sleep(ctx, 5*time.Second)
-			continue
+		if v := s.hub.Version(live.Config); c == nil || v != seen {
+			_, _, now, err := s.stored(ctx)
+			if err != nil {
+				sleep(ctx, 5*time.Second)
+				continue
+			}
+			c, seen = now, v
 		}
 		rctx, cancel := context.WithTimeout(ctx, logWait+10*time.Second)
-		p, err := s.cfg.Logs(rctx, c, last, 1, logWait)
+		p, err := s.cfg.Logs(rctx, c, agentcmd.LogQuery{After: last, Limit: 1, Wait: logWait})
 		cancel()
 		if err != nil {
+			// The agent may have moved: read the configuration again.
+			c = nil
 			sleep(ctx, 2*time.Second)
 			continue
 		}
-		if p.Boot != boot || p.Last != last {
-			s.hub.Changed(live.Logs)
-		}
+		moved := p.Boot != boot || p.Last != last
 		boot, last = p.Boot, p.Last
+		if moved {
+			s.hub.Changed(live.Logs)
+			sleep(ctx, logPace)
+		}
 	}
 }
 
@@ -180,7 +200,9 @@ func sleep(ctx context.Context, d time.Duration) bool {
 }
 
 // logs is GET /api/logs: the newest entries (tail, default 500), or with
-// after=N those after N, oldest first.
+// after=N those after N, oldest first. With host, only that site's (or DNS
+// name's): the agent filters before counting, so a quiet site's requests
+// aren't lost among a busy agent's.
 func (s *Server) logs(w http.ResponseWriter, r *http.Request, _ *session) {
 	if s.cfg.Logs == nil {
 		writeError(w, http.StatusNotImplemented, "this agent keeps no log")
@@ -191,34 +213,48 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request, _ *session) {
 		return
 	}
 	q := r.URL.Query()
-	limit := 1000
-	var after uint64
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(q.Get("host")), "."))
+	read := agentcmd.LogQuery{Limit: 1000, Host: host}
+	tail := 0
 	if v := q.Get("after"); v != "" {
 		n, err := strconv.ParseUint(v, 10, 64)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "after must be a number")
 			return
 		}
-		after = n
+		read.After = n
 	} else {
-		tail := logTail
+		tail = logTail
 		if v, err := strconv.Atoi(q.Get("tail")); err == nil && v > 0 && v <= 2000 {
 			tail = v
 		}
-		head, err := s.cfg.Logs(r.Context(), c, 0, 1, 0)
-		if err != nil {
-			writeError(w, http.StatusBadGateway, "the agent's log can't be read: "+err.Error())
-			return
+		if host != "" {
+			read.Limit, read.Tail = 0, tail
+		} else {
+			// Without a host, the tail is worked out here rather than with
+			// the agent's tail, which an agent older than this UI ignores.
+			head, err := s.cfg.Logs(r.Context(), c, agentcmd.LogQuery{Limit: 1})
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "the agent's log can't be read: "+err.Error())
+				return
+			}
+			if head.Last > uint64(tail) {
+				read.After = head.Last - uint64(tail)
+			}
+			read.Limit = tail
 		}
-		if head.Last > uint64(tail) {
-			after = head.Last - uint64(tail)
-		}
-		limit = tail
 	}
-	p, err := s.cfg.Logs(r.Context(), c, after, limit, 0)
+	p, err := s.cfg.Logs(r.Context(), c, read)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "the agent's log can't be read: "+err.Error())
 		return
+	}
+	if host != "" {
+		// Again here, for an agent older than this UI, which ignores host.
+		p.Entries = slices.DeleteFunc(p.Entries, func(e agentcmd.LogEntry) bool { return !strings.EqualFold(e.Host, host) })
+		if tail > 0 && len(p.Entries) > tail {
+			p.Entries = p.Entries[len(p.Entries)-tail:]
+		}
 	}
 	if p.Entries == nil {
 		p.Entries = []agentcmd.LogEntry{}

@@ -13,6 +13,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -71,8 +73,26 @@ func Add(e Entry) { ring.add(e) }
 // entry, it starts from the oldest one. When there is none and wait > 0,
 // it waits for one until wait elapses or ctx is done.
 func Since(ctx context.Context, after uint64, limit int, wait time.Duration) Page {
-	return ring.since(ctx, after, limit, wait)
+	return Read(ctx, Query{After: after, Limit: limit, Wait: wait})
 }
+
+// Query says which entries Read returns.
+type Query struct {
+	After uint64 // only entries after this Seq
+	Limit int    // at most this many (<= 0: all)
+	// Host keeps only the entries for this name (case aside): a site's
+	// requests, or the queries for a DNS name. Filtering here, before
+	// Limit, finds a quiet site's few entries among a busy agent's many.
+	Host string
+	// Newest returns the newest Limit entries rather than the oldest:
+	// the tail a reader shows first. Still oldest first.
+	Newest bool
+	// Wait is how long to wait for an entry when there is none yet.
+	Wait time.Duration
+}
+
+// Read is Since with a filter: see Query.
+func Read(ctx context.Context, q Query) Page { return ring.query(ctx, q) }
 
 type buffer struct {
 	mu      sync.Mutex
@@ -99,9 +119,9 @@ func (b *buffer) add(e Entry) {
 	}
 }
 
-// read returns the page after after, and when it is empty a channel
+// read returns the page q asks for, and when it is empty a channel
 // closed by the next add.
-func (b *buffer) read(after uint64, limit int) (Page, <-chan struct{}) {
+func (b *buffer) read(q Query) (Page, <-chan struct{}) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	p := Page{Boot: Boot, Entries: []Entry{}, Last: b.last}
@@ -110,30 +130,51 @@ func (b *buffer) read(after uint64, limit int) (Page, <-chan struct{}) {
 	if b.last > n {
 		oldest = b.last - n + 1
 	}
-	start := max(after+1, oldest)
-	if start > b.last {
-		if b.notify == nil {
-			b.notify = make(chan struct{})
+	start := max(q.After+1, oldest)
+	if start <= b.last {
+		full := func() bool { return q.Limit > 0 && len(p.Entries) >= q.Limit }
+		keep := func(e *Entry) bool { return q.Host == "" || strings.EqualFold(e.Host, q.Host) }
+		if q.Host == "" {
+			size := b.last - start + 1
+			if q.Limit > 0 {
+				size = min(size, uint64(q.Limit))
+			}
+			p.Entries = make([]Entry, 0, size)
 		}
-		return p, b.notify
+		if q.Newest {
+			for s := b.last; s >= start && !full(); s-- {
+				if e := &b.entries[(s-1)%n]; keep(e) {
+					p.Entries = append(p.Entries, *e)
+				}
+			}
+			slices.Reverse(p.Entries)
+		} else {
+			for s := start; s <= b.last && !full(); s++ {
+				if e := &b.entries[(s-1)%n]; keep(e) {
+					p.Entries = append(p.Entries, *e)
+				}
+			}
+		}
 	}
-	end := b.last
-	if limit > 0 && end-start+1 > uint64(limit) {
-		end = start + uint64(limit) - 1
+	if len(p.Entries) > 0 {
+		return p, nil
 	}
-	p.Entries = make([]Entry, 0, end-start+1)
-	for s := start; s <= end; s++ {
-		p.Entries = append(p.Entries, b.entries[(s-1)%n])
+	if b.notify == nil {
+		b.notify = make(chan struct{})
 	}
-	return p, nil
+	return p, b.notify
 }
 
 func (b *buffer) since(ctx context.Context, after uint64, limit int, wait time.Duration) Page {
-	p, ch := b.read(after, limit)
-	if ch == nil || wait <= 0 {
+	return b.query(ctx, Query{After: after, Limit: limit, Wait: wait})
+}
+
+func (b *buffer) query(ctx context.Context, q Query) Page {
+	p, ch := b.read(q)
+	if ch == nil || q.Wait <= 0 {
 		return p
 	}
-	t := time.NewTimer(wait)
+	t := time.NewTimer(q.Wait)
 	defer t.Stop()
 	for {
 		select {
@@ -143,7 +184,7 @@ func (b *buffer) since(ctx context.Context, after uint64, limit int, wait time.D
 		case <-t.C:
 			return p
 		}
-		if p, ch = b.read(after, limit); ch == nil {
+		if p, ch = b.read(q); ch == nil {
 			return p
 		}
 	}

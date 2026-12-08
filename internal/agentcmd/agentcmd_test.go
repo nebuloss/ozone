@@ -120,7 +120,11 @@ func example(t *testing.T, name, extra string) string {
 		t.Fatal(err)
 	}
 	data = append(data, []byte("database: ozone.db\n"+extra)...)
-	path := filepath.Join(t.TempDir(), "config.yaml")
+	dir := t.TempDir()
+	// Certimate's files, real ones: a certificate that doesn't load is
+	// left out of what apply loads.
+	data = withCertPair(t, dir, data)
+	path := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +359,7 @@ func TestLogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := Logs(context.Background(), c, 6, 100, 25*time.Second)
+	p, err := Logs(context.Background(), c, LogQuery{After: 6, Limit: 100, Wait: 25 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,8 +377,11 @@ func TestLogs(t *testing.T) {
 		t.Errorf("dns entry %+v", d)
 	}
 	// Defaults are left to the agent.
-	if _, err := Logs(context.Background(), c, 0, 0, 0); err != nil || f.logsQuery != "after=0" {
+	if _, err := Logs(context.Background(), c, LogQuery{}); err != nil || f.logsQuery != "after=0" {
 		t.Errorf("defaults: %q %v", f.logsQuery, err)
+	}
+	if _, err := Logs(context.Background(), c, LogQuery{Tail: 20, Host: "a.example"}); err != nil || f.logsQuery != "after=0&host=a.example&tail=20" {
+		t.Errorf("tail and host: %q %v", f.logsQuery, err)
 	}
 }
 

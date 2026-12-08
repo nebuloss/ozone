@@ -74,7 +74,7 @@ scripts/remote.sh make dist-all                    # release archives + checksum
 | `web/` | the web UI: TypeScript, React, Tailwind; built by `make web` |
 | `internal/version` | build version string |
 | `deploy/agents/` | example `config.yaml` for each of the five agents, as provisioning writes it before `ozone import` (also the golden tests' input) |
-| `deploy/ozone.service` | systemd unit: `run --resume`, then `apply` |
+| `deploy/ozone.service` | systemd unit: `prestart`, `run --resume`, then `apply` |
 | `deploy/ozone-ui.service` | systemd unit of the web UI (user ozone, writes the database in the shared `/var/lib/ozone`) |
 | `scripts/install.sh` | install a release (`--systemd` for the unit and `/etc/ozone`) |
 | `scripts/staging.sh` | two agents in a private network namespace; run it before a release |

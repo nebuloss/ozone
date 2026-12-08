@@ -31,6 +31,11 @@ const (
 	sessionMaxAge = 12 * time.Hour
 	loginFailures = 5
 	loginLockout  = 15 * time.Minute
+	// loginsPerMinute caps the attempts of every client together: many
+	// addresses (a botnet, or a spoofable range on the plain-HTTP port)
+	// each under loginFailures would otherwise guess without end. A
+	// person signs in a few times a minute at most.
+	loginsPerMinute = 20
 )
 
 // failureBackoff slows every failed login down.
@@ -125,10 +130,12 @@ type sessions struct {
 	now  func() time.Time
 
 	failures map[string][]time.Time // client -> recent failures
+	pending  map[string]int         // client -> attempts being checked
+	attempts []time.Time            // every client's attempts, the last minute
 }
 
 func newSessions() *sessions {
-	return &sessions{byID: map[string]*session{}, failures: map[string][]time.Time{}, now: time.Now}
+	return &sessions{byID: map[string]*session{}, failures: map[string][]time.Time{}, pending: map[string]int{}, now: time.Now}
 }
 
 func token() string {
@@ -207,17 +214,51 @@ func (s *sessions) takeFlash(se *session) string {
 	return f
 }
 
-// locked reports whether client has failed too often recently.
-func (s *sessions) locked(client string) bool {
+// Why a login attempt isn't made.
+var (
+	errLockedOut    = errors.New("Too many failed attempts; wait 15 minutes.")
+	errTooManyTries = errors.New("Too many login attempts on this agent; wait a minute.")
+)
+
+// begin starts a login attempt for client, or says why it can't be made:
+// the client failed too often recently, or every client together tried
+// too often in the last minute. An attempt still being checked counts as
+// a failure until end: the check takes a while (argon2, then
+// failureBackoff), and a client sending many attempts at once would
+// otherwise have them all pass this test before the first failure is
+// counted. Every begin that returns nil must be followed by end.
+func (s *sessions) begin(client string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.recent(client)) >= loginFailures
+	if len(s.recent(client))+s.pending[client] >= loginFailures {
+		return errLockedOut
+	}
+	now := s.now()
+	recent := s.attempts[:0]
+	for _, t := range s.attempts {
+		if now.Sub(t) < time.Minute {
+			recent = append(recent, t)
+		}
+	}
+	s.attempts = recent
+	if len(s.attempts) >= loginsPerMinute {
+		return errTooManyTries
+	}
+	s.attempts = append(s.attempts, now)
+	s.pending[client]++
+	return nil
 }
 
-func (s *sessions) failed(client string) {
+// end finishes an attempt begin started; failed counts it as a failure.
+func (s *sessions) end(client string, failed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.failures[client] = append(s.recent(client), s.now())
+	if failed {
+		s.failures[client] = append(s.recent(client), s.now())
+	}
+	if s.pending[client]--; s.pending[client] <= 0 {
+		delete(s.pending, client)
+	}
 }
 
 func (s *sessions) recent(client string) []time.Time {

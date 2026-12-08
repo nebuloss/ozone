@@ -13,7 +13,8 @@
 # through the DNS servers and its freshness, HTTPS, redirects, status, a
 # change, the web UI of each (an account only from the console, sites,
 # DNS servers with except and reject, groups of records, settings), DNS
-# during reloads, certificate renewal, restart, password recovery.
+# during reloads, certificate renewal, restart, a certificate that no
+# longer loads, password recovery.
 set -euo pipefail
 
 if [ "${1:-}" != "--inside" ]; then
@@ -132,6 +133,7 @@ new_cert() { # new_cert AGENT DAYS
 cert_day() { date -u -d "$(openssl x509 -enddate -noout -in "$T/certs/$1/fullchain.pem" | cut -d= -f2)" +%F; }
 
 start_agent() { # start_agent NAME: as ozone.service does
+	XDG_CONFIG_HOME="$T/$1/config" "$OZONE" prestart >>"$T/$1.log" 2>&1 || true
 	XDG_CONFIG_HOME="$T/$1/config" XDG_DATA_HOME="$T/$1/data" \
 		"$OZONE" run --resume >>"$T/$1.log" 2>&1 &
 	pids+=($!)
@@ -426,8 +428,38 @@ step "restart"
 kill "$srv_pid"
 wait "$srv_pid" 2>/dev/null || true
 start_agent srv
+srv_pid=$last_pid
 check "srv back on its saved config" retry 20 expect_dns 127.0.0.2 app.stage.test "NOERROR 127.0.0.2"
 check "apply after restart is a no-op" expect_out "already running" oz apply srv
+
+step "a certificate that no longer loads"
+# A second certificate on srv, for down.stage.test alone.
+mkdir -p "$T/certs/extra"
+new_cert extra 30
+sed -i "s#^certificates:#certificates:\n  - {name: extra, cert: $T/certs/extra/fullchain.pem, key: $T/certs/extra/privkey.pem}#" "$T/srv.yaml"
+check "down.stage.test moved to a certificate of its own" sql srv "UPDATE sites SET certificate = 'extra' WHERE name = 'down.stage.test'"
+check "  applied" expect_out "applied" oz apply srv
+check "  served with it" https down.stage.test 127.0.0.2 "502" extra
+mv "$T/certs/extra/privkey.pem" "$T/certs/extra/privkey.pem.away"
+kill "$srv_pid"
+wait "$srv_pid" 2>/dev/null || true
+# Its autosaved config names the missing key: Caddy alone would refuse to
+# start on it, and srv would answer nothing.
+start_agent srv
+srv_pid=$last_pid
+check "key removed, srv restarted: DNS still answers" retry 20 expect_dns 127.0.0.2 app.stage.test "NOERROR 127.0.0.2"
+check "  the other sites are served" https app.stage.test 127.0.0.2 "hello from upstream" srv
+check "  the site's name still resolves" expect_dns 127.0.0.2 down.stage.test "NOERROR 127.0.0.2"
+check "  the site isn't served in clear" expect_http "http://127.0.0.2/" "308 https://down.stage.test/" -H "Host: down.stage.test"
+check "  nor over HTTPS" expect_http "https://down.stage.test/" "000" --resolve down.stage.test:443:127.0.0.2 -k
+check "  apply (as after each start) leaves it out" expect_out "warning: certificate extra: open $T/certs/extra/privkey.pem" oz apply srv
+check "    and serves the rest" https app.stage.test 127.0.0.2 "hello from upstream" srv
+check "  status names the certificate" expect_out "FAIL certificate extra: open $T/certs/extra/privkey.pem" oz status srv
+check "    and the site" expect_out "FAIL down.stage.test: certificate extra can't be loaded: not served over HTTPS" oz status srv
+mv "$T/certs/extra/privkey.pem.away" "$T/certs/extra/privkey.pem"
+check "key restored, apply" expect_out "applied" oz apply srv
+check "  the site is served over HTTPS again" https down.stage.test 127.0.0.2 "502" extra
+check "  status is back to the dead upstream alone" expect_out "1 problem(s)" oz status srv
 
 step "password recovery"
 check "ozone passwd sets srv's account from the shell" bash -c "echo 'recovered password 1' | '$OZONE' passwd --user admin --config '$T/srv.yaml'"

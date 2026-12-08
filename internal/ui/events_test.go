@@ -5,10 +5,13 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/nebuloss/ozone/internal/agentcfg"
 	"github.com/nebuloss/ozone/internal/agentcmd"
+	"github.com/nebuloss/ozone/internal/live"
 )
 
 func TestConfigView(t *testing.T) {
@@ -71,6 +74,80 @@ func TestLogsTailAndAfter(t *testing.T) {
 	}
 	if code, _ := f.do("GET", "/api/logs?after=x", nil, nil); code != http.StatusBadRequest {
 		t.Fatalf("bad after: %d", code)
+	}
+}
+
+// TestLogsByHost: a quiet site's requests are found among a busy agent's,
+// the host filter applying before the tail.
+func TestLogsByHost(t *testing.T) {
+	f := newFixture(t)
+	f.login()
+	for i := uint64(1); i <= 700; i++ {
+		host := "busy.dev.example.org"
+		if i%100 == 0 {
+			host = "quiet.dev.example.org"
+		}
+		f.log = append(f.log, agentcmd.LogEntry{Seq: i, Kind: "http", Host: host})
+	}
+	var p agentcmd.LogPage
+	f.do("GET", "/api/logs?host=Quiet.dev.example.org", nil, &p)
+	if len(p.Entries) != 7 || p.Entries[0].Seq != 100 || p.Last != 700 {
+		t.Fatalf("host: %+v, last %d", p.Entries, p.Last)
+	}
+	f.do("GET", "/api/logs?host=quiet.dev.example.org&tail=2", nil, &p)
+	if len(p.Entries) != 2 || p.Entries[0].Seq != 600 {
+		t.Fatalf("host tail: %+v", p.Entries)
+	}
+	f.do("GET", "/api/logs?host=quiet.dev.example.org&after=550", nil, &p)
+	if len(p.Entries) != 2 || p.Entries[0].Seq != 600 {
+		t.Fatalf("host after: %+v", p.Entries)
+	}
+	f.do("GET", "/api/logs?tail=20", nil, &p)
+	if len(p.Entries) != 20 || p.Entries[0].Seq != 681 {
+		t.Fatalf("tail 20: %d entries", len(p.Entries))
+	}
+}
+
+// TestFollowLogsDoesNotSpin: with an agent logging without pause, the
+// follower reads at most about once per logPace, and reads the
+// configuration again only when it changes.
+func TestFollowLogsDoesNotSpin(t *testing.T) {
+	f := newFixture(t)
+	var mu sync.Mutex
+	var calls int
+	configs := map[*agentcfg.Config]bool{}
+	var seq uint64
+	f.srv.cfg.Logs = func(_ context.Context, c *agentcfg.Config, q agentcmd.LogQuery) (*agentcmd.LogPage, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		configs[c] = true
+		// Always something new: a resolver under steady traffic.
+		seq++
+		return &agentcmd.LogPage{Boot: "b1", Last: seq, Entries: []agentcmd.LogEntry{{Seq: seq, Kind: "dns", Host: "x.example"}}}, nil
+	}
+	sub := f.srv.hub.Subscribe([]live.Topic{live.Logs})
+	defer f.srv.hub.Unsubscribe(sub)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		f.srv.followLogs(ctx)
+		close(done)
+	}()
+	time.Sleep(1200 * time.Millisecond)
+	f.srv.hub.Changed(live.Config)
+	time.Sleep(800 * time.Millisecond)
+	cancel()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	// 2 s at one read per 500 ms is about 4; without the pace, thousands.
+	if calls < 2 || calls > 6 {
+		t.Errorf("%d reads of the agent's log in 2 s", calls)
+	}
+	// Read once at the start and once after the change.
+	if len(configs) != 2 {
+		t.Errorf("configuration read %d times", len(configs))
 	}
 }
 

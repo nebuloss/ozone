@@ -2,7 +2,6 @@ package zonedns
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -18,6 +17,9 @@ type upstream struct {
 	proto      string // udp, tcp or tls
 	addr       string // host:port
 	serverName string
+	// peer is the upstream's shared state (kept connections, health),
+	// set when a config is provisioned; nil in tests that don't need it.
+	peer *peer
 }
 
 func (u upstream) String() string { return u.proto + "://" + u.addr }
@@ -66,33 +68,34 @@ type netExchanger struct {
 	timeout time.Duration
 }
 
-func (n *netExchanger) client(tlsConf *tls.Config) *dns.Client {
+func (n *netExchanger) client() *dns.Client {
 	return &dns.Client{Transport: &dns.Transport{
 		Dialer:       &net.Dialer{Timeout: n.timeout, KeepAlive: -1},
 		ReadTimeout:  n.timeout,
 		WriteTimeout: n.timeout,
-		TLSConfig:    tlsConf,
 	}}
 }
 
 // exchange sends req to u, retrying over TCP when a UDP answer is
-// truncated. req is packed by the client, so its Data must not be shared.
+// truncated. tcp and tls reuse the upstream's kept connections, so a
+// query to a DNS-over-TLS upstream doesn't pay a handshake each time.
+// req is packed by the client, so its Data must not be shared.
 func (n *netExchanger) exchange(ctx context.Context, u upstream, req *dns.Msg) (*dns.Msg, error) {
 	ctx, cancel := context.WithTimeout(ctx, n.timeout)
 	defer cancel()
 	switch u.proto {
-	case "tls":
-		c := n.client(&tls.Config{ServerName: u.serverName, MinVersion: tls.VersionTLS12})
-		resp, _, err := c.Exchange(ctx, req, "tcp", u.addr)
-		return resp, err
-	case "tcp":
-		resp, _, err := n.client(nil).Exchange(ctx, req, "tcp", u.addr)
-		return resp, err
+	case "tls", "tcp":
+		p := u.peer
+		if p == nil {
+			p = newPeer(u)
+			defer func() { _ = p.Destruct() }()
+		}
+		return p.exchangeStream(ctx, req)
 	}
-	resp, _, err := n.client(nil).Exchange(ctx, req, "udp", u.addr)
+	resp, _, err := n.client().Exchange(ctx, req, "udp", u.addr)
 	if err == nil && resp.Truncated {
 		req.Data = nil
-		resp, _, err = n.client(nil).Exchange(ctx, req, "tcp", u.addr)
+		resp, _, err = n.client().Exchange(ctx, req, "tcp", u.addr)
 	}
 	return resp, err
 }
@@ -103,27 +106,41 @@ var errNoUpstream = errors.New("no upstream answered")
 // usable answer. SERVFAIL and REFUSED answers count as failures, so the
 // next upstream is tried, and so does an answer with an address s must
 // never give (its reject list); other answers (NXDOMAIN included) are
-// final. The query sent upstream always advertises EDNS with ednsSize;
+// final. Upstreams that recently timed out are asked last (byHealth). The
+// query sent upstream always advertises EDNS with ednsSize;
 // the client's DO bit is kept.
 func forward(ctx context.Context, ex exchanger, s *dnsServer, req *dns.Msg) (*dns.Msg, error) {
 	return exchangeServer(ctx, ex, s, req, true)
 }
 
 // ask is forward without the reject list: the first usable answer, even
-// one with a rejected address (LookupServer reports those).
+// one with a rejected address (LookupServer reports those). It asks the
+// upstreams in their configured order, down or not: it is what the UI
+// uses to check a server.
 func ask(ctx context.Context, ex exchanger, s *dnsServer, req *dns.Msg) (*dns.Msg, error) {
 	return exchangeServer(ctx, ex, s, req, false)
 }
 
 func exchangeServer(ctx context.Context, ex exchanger, s *dnsServer, req *dns.Msg, reject bool) (*dns.Msg, error) {
+	// forward (reject set) puts the upstreams that are down last; ask
+	// keeps the configured order.
+	ups := s.upstreams
+	if reject {
+		ups = byHealth(ups, time.Now())
+	}
 	var lastErr error = errNoUpstream
-	for _, u := range s.upstreams {
+	for _, u := range ups {
 		q := upstreamQuery(req)
 		resp, err := ex.exchange(ctx, u, q)
 		if err != nil {
+			// A query the client gave up on says nothing of the upstream.
+			if ctx.Err() == nil {
+				u.peer.report(false, time.Now())
+			}
 			lastErr = fmt.Errorf("%s: %w", u, err)
 			continue
 		}
+		u.peer.report(true, time.Now())
 		if resp.Rcode == dns.RcodeServerFailure || resp.Rcode == dns.RcodeRefused {
 			lastErr = fmt.Errorf("%s: %s", u, dnsutil.RcodeToString(resp.Rcode))
 			continue
@@ -135,6 +152,31 @@ func exchangeServer(ctx context.Context, ex exchanger, s *dnsServer, req *dns.Ms
 		return resp, nil
 	}
 	return nil, lastErr
+}
+
+// byHealth orders ups for a query: those up in their configured order,
+// then those that recently timed out or refused the connection, also in
+// order. A dead upstream then costs its timeout once every downFor, not
+// on every query, and is still tried when the others fail too. With every
+// upstream down, that is the configured order.
+func byHealth(ups []upstream, now time.Time) []upstream {
+	var up, down []upstream
+	for i, u := range ups {
+		if u.peer.usable(now) {
+			if down != nil {
+				up = append(up, u)
+			}
+			continue
+		}
+		if down == nil {
+			up = append(up, ups[:i]...)
+		}
+		down = append(down, u)
+	}
+	if down == nil {
+		return ups
+	}
+	return append(up, down...)
 }
 
 // upstreamQuery builds a fresh query for req's question: a new ID, its own

@@ -98,7 +98,70 @@ func (c *Config) Validate() error {
 	c.validateRecords(bad)
 
 	c.validateSites(certs, bad)
+	c.validatePlaceholders(bad)
 	return errors.Join(errs...)
+}
+
+// validatePlaceholders refuses a brace in every value rendered into the
+// Caddy config. Caddy replaces {...} placeholders in many of its fields: a
+// static response's headers (where a redirect's target and an alias's
+// Location go), host and path matchers, an upstream's dial address, a
+// certificate's file names. A redirect to /x{file./etc/ozone/ozone.db}
+// would then send that file to whoever follows it, and {env.*} would leak
+// the agent's environment. No host name, path or URL ozone takes needs a
+// brace; render writes its own placeholders where it means them.
+func (c *Config) validatePlaceholders(bad func(string, ...any)) {
+	check := func(where, what, v string) {
+		if strings.ContainsAny(v, "{}") {
+			bad("%s: %s %q contains { or }, which Caddy would read as a placeholder", where, what, v)
+		}
+	}
+	check("config.yaml", "admin_listen", c.AdminListen)
+	for _, x := range c.Certificates {
+		if x != nil {
+			check("certificate "+x.Name, "cert", x.Cert)
+			check("certificate "+x.Name, "key", x.Key)
+		}
+	}
+	for _, z := range c.Zones {
+		check("zone "+z.Suffix, "name", z.Suffix)
+	}
+	for _, s := range c.Sites {
+		if s == nil {
+			continue
+		}
+		where := "site " + s.Name
+		check(where, "name", s.Name)
+		check(where, "upstream", s.Upstream)
+		check(where, "websocket_upstream", s.WebsocketUpstream)
+		for _, a := range s.Aliases {
+			check(where, "alias", a)
+		}
+		for _, r := range s.Redirects {
+			check(where, "redirect path", r.Path)
+			check(where, "redirect target", r.To)
+		}
+	}
+	if c.DNS != nil {
+		for _, x := range c.DNS.Servers {
+			where := "DNS server " + x.Name
+			check(where, "name", x.Name)
+			for _, n := range x.Names {
+				check(where, "name", n)
+			}
+			for _, n := range x.Except {
+				check(where, "except", n)
+			}
+			for _, u := range x.Upstreams {
+				check(where, "upstream", u.Addr)
+				check(where, "server_name", u.ServerName)
+			}
+		}
+	}
+	for _, r := range c.Records {
+		check("record "+r.Name, "name", r.Name)
+		check("record "+r.Name, "value", r.Value)
+	}
 }
 
 // validateSites checks each site (certs are the certificates' names),

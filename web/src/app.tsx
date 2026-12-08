@@ -150,7 +150,7 @@ function Shell({ session, onSignedOut }: { session: Session; onSignedOut: () => 
         <div className="pt-4 md:hidden">
           <NavRail level={navLevel(path)} row />
         </div>
-        <main key={path} className={`min-w-0 flex-1 pt-6 md:pt-0 ${fit ? 'flex min-h-0 flex-col overflow-y-auto pb-6' : 'pb-16'}`}>
+        <main key={path} className={`min-w-0 flex-1 pt-6 md:pt-0 ${fit ? '-mx-2 flex min-h-0 flex-col overflow-y-auto px-2 pb-6' : 'pb-16'}`}>
           {route.render({ name, session })}
         </main>
       </div>

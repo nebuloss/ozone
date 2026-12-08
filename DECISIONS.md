@@ -3,6 +3,56 @@
 Every deviation from PLAN.md, and every choice the plan leaves open, with
 the reason. Newest first.
 
+## 2026-12-08: hardening: placeholders, missing certificates, changes, logins, backups
+
+- **No brace in any value rendered into the Caddy config.** Caddy replaces
+  placeholders in a static response's headers (a redirect's `Location`),
+  host and path matchers, an upstream's dial address and a certificate's
+  file names: a redirect to `/x{file./etc/ozone/ozone.db}` would have sent
+  the file. Validation refuses `{` and `}` in redirect paths and targets,
+  upstreams, names, aliases, certificate paths, `admin_listen` and every
+  DNS value (zonedns doesn't replace them; refused all the same, one rule).
+- **A certificate whose files don't load is left out, not fatal.** Caddy
+  refuses a whole config when one `load_files` pair fails, and at start
+  that meant an agent exiting every 2 s with no DNS (`run --resume` on an
+  autosave naming the file). Apply, the UI and status render without such
+  certificates (`render.AgentWithout`), checked as Caddy reads them, as the
+  process's user.
+- **Their sites are left out of HTTPS, not served over HTTP.** Plain HTTP
+  would put the UI's login and every cookie on the network in clear, and
+  quietly: nobody notices a site that still answers. HTTP keeps redirecting
+  them (so their names stay in zonedns, which answers the http app's
+  hosts, and nothing caches an NXDOMAIN), the handshake fails, status and
+  the UI report the certificate and each site. Restoring the files needs an
+  `ozone apply`: certwatch reloads the autosave, which no longer names them.
+- **At start, the autosave is repaired, not replaced.** `ozone prestart`
+  (ExecStartPre / start_pre, as the agent's user) drops the pairs that
+  don't load from the autosave and nothing else; `apply` after the start
+  renders afresh as before. Rendering afresh before the start was the
+  alternative, rejected: it trades the last config Caddy accepted for one it
+  never saw (a render it refuses would be a crash loop again), and it
+  needs config.yaml and the database readable at boot. A removed pair's TLS
+  policies stay, so its names fail the handshake rather than fall back.
+- **A UI change runs to its end without its client.** Its context was the
+  request's: a client leaving during the apply cancelled the transaction
+  (database/sql rolls back on a cancelled context) while Caddy might have
+  loaded the change. The change now runs under `context.WithoutCancel`
+  with its own 2-minute bound. An apply that fails without an HTTP answer
+  from Caddy (timeout, cut connection) rolls back, then the database's
+  configuration is applied again; `ApplyConfig` reads the running config
+  first and loads only when it differs. `/api/apply` takes the same lock.
+- **Login attempts in progress count as failures**, under the same lock as
+  the lockout check, so parallel attempts can't get more than 5 passwords
+  checked; and every client together gets 20 attempts a minute, against
+  many addresses each under 5. The cost: a flood of attempts can keep the
+  owner out for that minute too.
+- **Backups.** Before migrating, the database is copied as
+  `<db>.pre-v<new schema>` (`VACUUM INTO`, 0600, the last three kept; a
+  copy already there from a failed attempt is kept, it holds the data from
+  before). `ozone backup [file]` makes a copy any time. `install.sh` keeps
+  the replaced binary as `ozone.prev` and restarts nothing when the binary
+  and the units are byte for byte the same (the builds are reproducible).
+
 ## 2026-12-08: site aliases replace the short-name switch
 
 - **A site has a list of aliases, each redirected to its name**, the
