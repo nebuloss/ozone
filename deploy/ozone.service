@@ -11,6 +11,16 @@ Group=ozone
 # --resume: start on the last applied config (Caddy autosaves it), so the
 # agent serves its zone after a reboot before anything is applied. With no
 # saved config it starts empty, admin API on localhost only.
+# Let the agent bind its configured address before the interface has it.
+# On boot the unit can start before DHCP hands the container its address:
+# the binds then failed, the resumed config was an old address and the
+# apply below failed too, so the agent kept serving nothing on its real
+# address until someone ran `ozone apply` (the 2026-12-07 srv-agent outage,
+# and every patapouf.club name with it). With this, the agent listens on
+# its address from the start and answers as soon as the address arrives.
+# `+`: as root, outside the sandbox below (ProtectKernelTunables); `-`: a
+# host that refuses it still starts the agent, with the old behaviour.
+ExecStartPre=+-/usr/sbin/sysctl -q -w net.ipv4.ip_nonlocal_bind=1 net.ipv6.ip_nonlocal_bind=1
 ExecStart=/usr/local/bin/ozone run --resume
 # The configuration (/etc/ozone/config.yaml and the database the web UI
 # edits, /var/lib/ozone/ozone.db) is the source of truth: after a restart,
