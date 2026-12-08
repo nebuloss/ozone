@@ -19,6 +19,13 @@ the reason. Newest first.
 - **The open-file limit is the container's hard limit** (`ulimit -Hn`):
   OpenRC refuses to raise it past that, where systemd silently capped
   LimitNOFILE=1048576 to the same 524288 on pve.
+- **All five agents were rebuilt on Alpine 3.24** the same day, with the
+  community-scripts installer, keeping their CT IDs, MACs and addresses
+  (UniFi reservations and the MAC-based Zeetim route follow). Each switch
+  copied config.yaml and the database, then gave the new container the old
+  one's NIC (about 9 s), with an automatic rollback if `ozone status` showed
+  a new problem. adm-agent's extras became OpenRC services: Alpine's own
+  `wg-quick.vpn` for the peer, and `adm-dns-address` for 10.0.0.9.
 - **The web UI's password minimum is 8 characters, not 12**, the owner's
   call: the account is reached only from the zone's admin networks, and
   the owner sets the passwords.
