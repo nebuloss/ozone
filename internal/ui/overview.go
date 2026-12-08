@@ -18,26 +18,30 @@ type checkJSON struct {
 
 type groupJSON struct {
 	Subject string      `json:"subject"`
-	Kind    string      `json:"kind"` // agent, site, forwarder (a DNS server)
+	Kind    string      `json:"kind"` // agent, site, server (a DNS server)
 	State   string      `json:"state"`
 	Checks  []checkJSON `json:"checks"`
 }
 
+// overviewDNS is what the overview says of the DNS: where it listens, and
+// how many upstream servers it has.
+type overviewDNS struct {
+	Listen  []string `json:"listen"`
+	Servers int      `json:"servers"`
+}
+
 type overviewJSON struct {
-	Version      string      `json:"version"`
-	Problems     int         `json:"problems"`
-	Groups       []groupJSON `json:"groups"`
-	Info         []string    `json:"info"`
-	Sites        int         `json:"sites"`
-	HTTPS        int         `json:"https"`
-	Certificates int         `json:"certificates"`
-	NextExpiry   *certJSON   `json:"next_expiry"`
-	DNS          *struct {
-		Listen     []string `json:"listen"`
-		Forwarders int      `json:"forwarders"` // the number of DNS servers
-	} `json:"dns"`
-	CheckedAt time.Time `json:"checked_at"`
-	Error     string    `json:"error,omitempty"`
+	Version      string       `json:"version"`
+	Problems     int          `json:"problems"`
+	Groups       []groupJSON  `json:"groups"`
+	Info         []string     `json:"info"`
+	Sites        int          `json:"sites"`
+	HTTPS        int          `json:"https"`
+	Certificates int          `json:"certificates"`
+	NextExpiry   *certJSON    `json:"next_expiry"`
+	DNS          *overviewDNS `json:"dns"`
+	CheckedAt    time.Time    `json:"checked_at"`
+	Error        string       `json:"error,omitempty"`
 }
 
 func (s *Server) overview(w http.ResponseWriter, r *http.Request, _ *session) {
@@ -58,10 +62,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, _ *session) {
 		}
 	}
 	if c.DNS != nil {
-		out.DNS = &struct {
-			Listen     []string `json:"listen"`
-			Forwarders int      `json:"forwarders"`
-		}{c.DNS.Listen, len(c.DNS.Servers)}
+		out.DNS = &overviewDNS{Listen: c.DNS.Listen, Servers: len(c.DNS.Servers)}
 	}
 	// The last report, at once; ?fresh=1 waits for a new one.
 	rep, at, err := s.checks.get(r.Context(), r.URL.Query().Get("fresh") == "1")
@@ -88,7 +89,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, _ *session) {
 			kind := "agent"
 			switch {
 			case strings.HasPrefix(x.Subject, "server "):
-				kind = "forwarder"
+				kind = "server"
 			case c.Site(x.Subject) != nil:
 				kind = "site"
 			}

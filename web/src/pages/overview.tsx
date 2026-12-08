@@ -1,59 +1,15 @@
-import { type ReactNode } from 'react'
 import { api, type Group, type Overview as OverviewData } from '../api'
 import { ApplySaved } from '../components/apply-saved'
-import { Icon, type IconName } from '../icons'
-import { Avatar, Banner, Card, CardTitle, PageHeader, SectionTitle, Spinner, fmtDay, plural, useLoad } from '../kit'
+import { Icon } from '../icons'
+import { Avatar, Banner, Card, CardTitle, PageHeader, SectionTitle, Spinner, StatTile, TileGrid, fmtDay, plural, useLoad } from '../kit'
 import { READS } from '../live'
 import { RecentRequests } from './logs/table'
 import { dnsHref } from '../route'
 import { Link, siteHref } from '../router'
 
-function Tile({
-  icon,
-  label,
-  value,
-  sub,
-  tone,
-  to,
-}: {
-  icon: IconName
-  label: string
-  value: ReactNode
-  sub: ReactNode
-  tone?: 'ok' | 'bad' | 'warn'
-  to?: string
-}) {
-  const look =
-    tone === 'ok'
-      ? 'bg-success-container text-on-success-container'
-      : tone === 'bad'
-        ? 'bg-error-container text-on-error-container'
-        : tone === 'warn'
-          ? 'bg-warning-container text-on-warning-container'
-          : 'bg-surface-low'
-  const body = (
-    <>
-      <span className={`flex items-center gap-2 font-medium ${tone ? 'opacity-85' : 'text-on-surface-variant'}`}>
-        <Icon name={icon} />
-        {label}
-      </span>
-      <span className="text-[32px] leading-10">{value}</span>
-      <span className={`text-xs ${tone ? 'opacity-85' : 'text-on-surface-variant'}`}>{sub}</span>
-    </>
-  )
-  const cls = `flex flex-col gap-1 rounded-[var(--radius-md3-l)] px-5 py-4 ${look}`
-  return to ? (
-    <Link to={to} className={`state-layer text-inherit no-underline ${cls}`}>
-      {body}
-    </Link>
-  ) : (
-    <div className={cls}>{body}</div>
-  )
-}
-
 function groupHref(g: Group) {
   if (g.kind === 'site') return siteHref(g.subject)
-  if (g.kind === 'forwarder') return g.subject.startsWith('server ') ? dnsHref('servers', g.subject.slice(7)) : '/dns'
+  if (g.kind === 'server') return g.subject.startsWith('server ') ? dnsHref('servers', g.subject.slice(7)) : '/dns'
   return undefined
 }
 
@@ -109,37 +65,39 @@ export function Overview() {
       {data && (
         <>
           {data.error && <Banner tone="error" className="mb-6">{data.error}</Banner>}
-          <div className="mb-6 grid grid-cols-[repeat(auto-fit,minmax(210px,1fr))] gap-3">
+          <TileGrid className="mb-6">
             {data.problems === 0 ? (
-              <Tile icon="ok" label="Health" value="All good" sub="Every check passes." tone="ok" />
+              <StatTile size="lg" icon="ok" label="Health" value="All good" hint="Every check passes." tone="ok" />
             ) : (
-              <Tile icon="fail" label="Health" value={plural(data.problems, 'problem')} sub="Listed below." tone="bad" />
+              <StatTile size="lg" icon="fail" label="Health" value={plural(data.problems, 'problem')} hint="Listed below." tone="bad" />
             )}
-            <Tile icon="globe" label="Sites" value={data.sites} sub={`${data.https} over HTTPS`} to="/sites" />
+            <StatTile size="lg" icon="globe" label="Sites" value={data.sites} hint={`${data.https} over HTTPS`} to="/sites" />
             {data.next_expiry ? (
-              <Tile
+              <StatTile
+                size="lg"
                 icon="cert"
                 label="Next expiry"
                 value={`${data.next_expiry.days_left} days`}
-                sub={`${data.next_expiry.name}, ${fmtDay(data.next_expiry.not_after)}`}
+                hint={`${data.next_expiry.name}, ${fmtDay(data.next_expiry.not_after)}`}
                 tone={data.next_expiry.expired ? 'bad' : data.next_expiry.soon ? 'warn' : undefined}
                 to="/certificates"
               />
             ) : (
-              <Tile icon="cert" label="Certificates" value={data.certificates} sub="none readable" to="/certificates" />
+              <StatTile size="lg" icon="cert" label="Certificates" value={data.certificates} hint="none readable" to="/certificates" />
             )}
             {data.dns ? (
-              <Tile
+              <StatTile
+                size="lg"
                 icon="dns"
                 label="DNS"
                 value={plural(data.dns.listen.length, 'address', 'addresses')}
-                sub={`${data.dns.listen.join(', ')} · ${plural(data.dns.forwarders, 'server')}`}
+                hint={`${data.dns.listen.join(', ')} · ${plural(data.dns.servers, 'server')}`}
                 to="/dns"
               />
             ) : (
-              <Tile icon="dns" label="DNS" value="Off" sub="This agent serves no DNS." />
+              <StatTile size="lg" icon="dns" label="DNS" value="Off" hint="This agent serves no DNS." />
             )}
-          </div>
+          </TileGrid>
 
           {problems.length > 0 && (
             <>

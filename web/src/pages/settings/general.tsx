@@ -1,6 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react'
 import { api, type Session } from '../../api'
-import { Banner, Card, CardTitle, Fact, Facts, FormActions, ListField, PageHeader, Spinner, useAction, useLoad, useSnack } from '../../kit'
+import { Banner, Card, CardTitle, Fact, Facts, ListField, PageHeader, Spinner, UnsavedBar, useEditForm, useLoad } from '../../kit'
 import { READS } from '../../live'
 import { isCIDR } from '../../validate'
 
@@ -10,22 +9,13 @@ import { isCIDR } from '../../validate'
  */
 export function GeneralPage({ session }: { session: Session }) {
   const loaded = useLoad(() => api.settings(), [], READS.config)
-  const [proxy, setProxy] = useState<string[] | null>(null)
-  const { run, busy, error } = useAction()
-  const snack = useSnack()
-  useEffect(() => {
-    if (loaded.data && !loaded.stale && proxy === null) setProxy(loaded.data.proxy_protocol)
-  }, [loaded.data, loaded.stale, proxy])
-
-  const submit = (e: FormEvent) => {
-    e.preventDefault()
-    if (!proxy) return
-    void run(async () => {
-      const saved = await api.saveSettings({ proxy_protocol: proxy })
-      setProxy(saved.proxy_protocol)
-      snack('Saved and applied.')
-    })
-  }
+  const { form, set, dirty, seeded, busy, error, discard, formProps } = useEditForm({
+    source: loaded,
+    pick: (d) => ({ proxy_protocol: d.proxy_protocol }),
+    blank: { proxy_protocol: [] as string[] },
+    save: (form) => api.saveSettings(form),
+    done: () => 'Saved and applied.',
+  })
 
   return (
     <div className="grid max-w-[720px] gap-4">
@@ -48,19 +38,23 @@ export function GeneralPage({ session }: { session: Session }) {
         </CardTitle>
         {loaded.error && <Banner tone="error" className="mb-4">{loaded.error}</Banner>}
         {error && <Banner tone="error" className="mb-4">{error}</Banner>}
-        {proxy === null ? (
+        {!seeded ? (
           !loaded.error && <Spinner />
         ) : (
-          <form onSubmit={submit}>
+          <form {...formProps}>
             <ListField
               label="Trusted sources"
-              values={proxy}
-              onChange={setProxy}
+              values={form.proxy_protocol}
+              onChange={set('proxy_protocol')}
               placeholder="e.g. 10.0.40.10 or 10.0.40.0/24"
               validate={isCIDR}
               empty="None: no PROXY header is accepted."
             />
-            <FormActions busy={busy} className="mt-4" />
+            {dirty && (
+              <div className="mt-4">
+                <UnsavedBar busy={busy} onDiscard={discard} />
+              </div>
+            )}
           </form>
         )}
       </Card>

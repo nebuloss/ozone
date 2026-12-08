@@ -1,7 +1,6 @@
-import { useEffect, useState, type FormEvent } from 'react'
 import { api, type CheckState, type Group, type Site, type SiteInput } from '../../api'
 import { CertChip } from '../../components/cert-chip'
-import { Icon, type IconName } from '../../icons'
+import { type IconName } from '../../icons'
 import {
   Avatar,
   Banner,
@@ -13,16 +12,18 @@ import {
   ListField,
   PageHeader,
   Spinner,
+  StatTile,
   Strong,
   Switch,
+  TileGrid,
   TonalButton,
   UnsavedBar,
   plural,
-  useAction,
   useConfirm,
+  useEditForm,
   useLoad,
   useSnack,
-  type MarkTone,
+  type StatTone,
 } from '../../kit'
 import { READS } from '../../live'
 import { Link, certHref, navigate, siteHref } from '../../router'
@@ -63,6 +64,9 @@ function aspectOf(detail: string): { label: string; icon: IconName; value: strin
   return { label: 'Check', icon: 'info', value: d }
 }
 
+/** A check's state as a tile's tone: an informative line has none. */
+const checkTone: Record<CheckState, StatTone | undefined> = { ok: 'ok', fail: 'bad', info: undefined }
+
 /**
  * The site's status, a tile each: its DNS answer, its certificate and its
  * upstream(s), from the agent's last check, each green or red with what was
@@ -70,11 +74,6 @@ function aspectOf(detail: string): { label: string; icon: IconName; value: strin
  */
 function SiteStatus({ site, group, checkedAt }: { site: Site; group?: Group; checkedAt?: string }) {
   const failing = group?.checks.filter((c) => c.state === 'fail').length ?? 0
-  const look: Record<CheckState, { box: string; mark: MarkTone; icon: IconName }> = {
-    ok: { box: 'bg-surface-lowest', mark: 'ok', icon: 'ok' },
-    fail: { box: 'bg-error-container/60 shadow-[inset_0_0_0_1px_var(--color-error)]', mark: 'fail', icon: 'fail' },
-    info: { box: 'bg-surface-lowest', mark: 'plain', icon: 'info' },
-  }
   return (
     <Card className="mb-4">
       <div className="mb-4 flex flex-wrap items-center gap-3">
@@ -90,24 +89,12 @@ function SiteStatus({ site, group, checkedAt }: { site: Site; group?: Group; che
         <CertChip site={site} />
       </div>
       {group && (
-        <ul className="m-0 grid list-none grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-2 p-0">
+        <TileGrid>
           {group.checks.map((c, i) => {
             const a = aspectOf(c.detail)
-            const l = look[c.state]
-            return (
-              <li key={i} className={`flex items-start gap-3 rounded-[var(--radius-md3-l)] px-4 py-3 ${l.box}`}>
-                <Avatar size="sm" icon={a.icon} tone={l.mark} />
-                <span className="min-w-0">
-                  <span className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-on-surface-variant uppercase">
-                    {a.label}
-                    <Icon name={l.icon} className={`size-3.5 ${c.state === 'ok' ? 'text-success' : c.state === 'fail' ? 'text-error' : ''}`} />
-                  </span>
-                  <span className={`block text-sm break-words ${c.state === 'fail' ? 'text-error' : 'text-on-surface'}`}>{a.value}</span>
-                </span>
-              </li>
-            )
+            return <StatTile key={i} icon={a.icon} label={a.label} value={a.value} tone={checkTone[c.state]} sentence />
           })}
-        </ul>
+        </TileGrid>
       )}
     </Card>
   )
@@ -124,38 +111,23 @@ export function SitePage({ name }: { name?: string }) {
   const existing = useLoad<Site | null>(() => (editing ? api.site(name) : Promise.resolve(null)), [name], READS.sites)
   const zones = useLoad(() => api.sites().then((s) => s.zones))
   const checks = useLoad(() => (editing ? api.overview() : Promise.resolve(null)), [name], READS.checks)
-  const [saved, setSaved] = useState<SiteInput>(blank)
-  const [form, setForm] = useState<SiteInput>(blank)
-  const { run, busy, error, setError } = useAction()
   const snack = useSnack()
   const confirm = useConfirm()
-  const dirty = JSON.stringify(form) !== JSON.stringify(saved)
-
-  useEffect(() => {
-    if (!existing.data || existing.stale) return
-    const { name, upstream, certificate, websocket_upstream, tls_insecure_upstream, aliases, block_exploits, max_body_mb, redirects, websocket_fallback } = existing.data
-    const fresh = { name, upstream, certificate, websocket_upstream, tls_insecure_upstream, aliases: aliases ?? [], block_exploits, max_body_mb, redirects: redirects ?? [], websocket_fallback }
-    setSaved(fresh)
-    // What is being typed is never overwritten.
-    setForm((f) => (JSON.stringify(f) === JSON.stringify(saved) ? fresh : f))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [existing.data, existing.stale])
-
-  const set = <K extends keyof SiteInput>(k: K) => (v: SiteInput[K]) => setForm((f) => ({ ...f, [k]: v }))
-
-  const submit = (e: FormEvent) => {
-    e.preventDefault()
-    void run(
-      async () => {
-        const out = editing ? await api.updateSite(name, form) : await api.createSite(form)
-        const now = out?.name ?? form.name
-        snack(editing ? `Saved and applied: ${now}.` : `Created and applied: ${now}.`)
-        setSaved(form)
-        if (now !== name) navigate(siteHref(now))
-      },
-      { scrollUp: true },
-    )
-  }
+  const { form, set, dirty, busy, error, discard, formProps } = useEditForm({
+    source: existing,
+    pick: (site: Site | null): SiteInput | undefined => {
+      if (!site) return undefined
+      const { name, upstream, certificate, websocket_upstream, tls_insecure_upstream, aliases, block_exploits, max_body_mb, redirects, websocket_fallback } = site
+      return { name, upstream, certificate, websocket_upstream, tls_insecure_upstream, aliases: aliases ?? [], block_exploits, max_body_mb, redirects: redirects ?? [], websocket_fallback }
+    },
+    blank,
+    save: (form) => (editing ? api.updateSite(name, form) : api.createSite(form)),
+    done: (out, form) => {
+      const now = out?.name ?? form.name
+      if (now !== name) navigate(siteHref(now))
+      return editing ? `Saved and applied: ${now}.` : `Created and applied: ${now}.`
+    },
+  })
 
   if (editing && existing.loading && !existing.data) return <Spinner />
   if (editing && (existing.error || !existing.data)) return <Banner tone="error">{existing.error || 'No such site.'}</Banner>
@@ -203,7 +175,7 @@ export function SitePage({ name }: { name?: string }) {
       {s && <SiteStatus site={s} group={group} checkedAt={checks.data?.checked_at} />}
 
       {error && <Banner tone="error" className="mb-4">{error}</Banner>}
-      <form onSubmit={submit} className="grid gap-4" data-tracked data-unsaved={dirty || undefined}>
+      <form {...formProps} className="grid gap-4">
         <Card>
           <h3 className="m-0 text-base font-medium">Where</h3>
           <p className="mt-1 mb-4 text-on-surface-variant">The name clients use, and where the agent forwards them.</p>
@@ -297,15 +269,7 @@ export function SitePage({ name }: { name?: string }) {
           </p>
         )}
         {editing ? (
-          dirty && (
-            <UnsavedBar
-              busy={busy}
-              onDiscard={() => {
-                setForm(saved)
-                setError('')
-              }}
-            />
-          )
+          dirty && <UnsavedBar busy={busy} onDiscard={discard} />
         ) : (
           <FormActions busy={busy} cancel="/sites" label="Create site" busyLabel="Creating…" />
         )}

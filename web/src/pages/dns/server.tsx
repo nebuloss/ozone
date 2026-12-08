@@ -1,4 +1,3 @@
-import { useEffect, useState, type FormEvent } from 'react'
 import { api, type ServerInput, type Upstream } from '../../api'
 import {
   Banner,
@@ -15,8 +14,9 @@ import {
   Strong,
   Switch,
   TonalButton,
-  useAction,
+  UnsavedBar,
   useConfirm,
+  useEditForm,
   useSnack,
 } from '../../kit'
 import { dnsHref, dnsSearchHref } from '../../route'
@@ -105,38 +105,30 @@ function UpstreamsField({ value, onChange }: { value: Upstream[]; onChange: (v: 
 export function ServerPage({ name }: { name: string }) {
   const creating = name === 'new'
   const { query } = useLocation()
-  const { data, error: loadError, loading, stale } = useDNS()
-  const existing = data?.servers.find((x) => x.name === name)
-  const [form, setForm] = useState<ServerInput>(() => ({ ...blankServer, name: creating ? (query.get('name') ?? '') : '' }))
-  const { run, busy, error } = useAction()
+  const dns = useDNS()
+  const { data, error: loadError, loading } = dns
+  const existing = creating ? undefined : data?.servers.find((x) => x.name === name)
   const snack = useSnack()
   const confirm = useConfirm()
-  // The form starts from the server once, not each time the DNS is read
-  // again (any change to it reads it afresh), so what is being typed is
-  // never overwritten.
-  const [seeded, setSeeded] = useState(false)
-  useEffect(() => {
-    if (existing && !stale && !seeded) {
-      const { id: _id, ...rest } = existing
-      setForm(rest)
-      setSeeded(true)
-    }
-  }, [existing, stale, seeded])
-
-  const set = <K extends keyof ServerInput>(k: K) => (v: ServerInput[K]) => setForm((f) => ({ ...f, [k]: v }))
-  const submit = (e: FormEvent) => {
-    e.preventDefault()
-    const clean = { ...form, upstreams: form.upstreams.filter((u) => u.addr.trim() !== '') }
-    void run(
-      async () => {
-        const saved = existing ? await api.updateServer(existing.id, clean) : await api.createServer(clean)
-        snack(`Saved and applied: ${saved?.name ?? clean.name}.`)
-        setSeeded(false)
-        navigate(dnsHref('servers', saved?.name ?? clean.name))
-      },
-      { scrollUp: true },
-    )
-  }
+  const { form, set, dirty, busy, error, discard, formProps } = useEditForm({
+    source: dns,
+    pick: (d): ServerInput | undefined => {
+      const x = creating ? undefined : d.servers.find((x) => x.name === name)
+      if (!x) return undefined
+      const { id: _id, ...rest } = x
+      return rest
+    },
+    blank: { ...blankServer, name: creating ? (query.get('name') ?? '') : '' },
+    save: (form) => {
+      const clean = { ...form, upstreams: form.upstreams.filter((u) => u.addr.trim() !== '') }
+      return existing ? api.updateServer(existing.id, clean) : api.createServer(clean)
+    },
+    done: (saved, form) => {
+      const now = saved?.name ?? form.name
+      if (now !== name) navigate(dnsHref('servers', now))
+      return `Saved and applied: ${now}.`
+    },
+  })
 
   if (loadError) return <Banner tone="error">{loadError}</Banner>
   if (loading && !data) return <Spinner />
@@ -179,7 +171,7 @@ export function ServerPage({ name }: { name: string }) {
         }
       />
       {error && <Banner tone="error" className="mb-5">{error}</Banner>}
-      <form onSubmit={submit} className="grid gap-4">
+      <form {...formProps} className="grid gap-4">
         <Card>
           <CardTitle description="A name to find it by in this interface, the logs and the lookups, and the addresses the agent queries, in order.">
             Server
@@ -235,7 +227,7 @@ export function ServerPage({ name }: { name: string }) {
             help="An address or a CIDR range, IPv4 or IPv6, e.g. a public server must not answer with a private address."
           />
         </Card>
-        <FormActions busy={busy} cancel="/dns" />
+        {creating ? <FormActions busy={busy} cancel="/dns" /> : dirty && <UnsavedBar busy={busy} onDiscard={discard} />}
       </form>
       {confirm.node}
     </div>

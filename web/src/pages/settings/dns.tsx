@@ -1,52 +1,39 @@
-import { useEffect, useState, type FormEvent } from 'react'
 import { api, type DNSSettings } from '../../api'
-import { Banner, Card, Field, FormActions, ListField, PageHeader, Spinner, Switch, useAction, useSnack } from '../../kit'
+import { Banner, Card, Field, ListField, PageHeader, Spinner, Switch, UnsavedBar, useEditForm } from '../../kit'
 import { isCIDR } from '../../validate'
 import { useDNS } from '../dns/use-dns'
 
 /** /settings/dns: whether the agent serves DNS, where, and to whom. */
 export function DNSSettingsPage() {
   const dns = useDNS()
-  const [form, setForm] = useState<DNSSettings | null>(null)
-  const { run, busy, error } = useAction()
-  const snack = useSnack()
-
-  useEffect(() => {
-    if (dns.data && !dns.stale && form === null) setForm({ enabled: dns.data.enabled, listen: dns.data.listen, allow: dns.data.allow, rate_limit: dns.data.rate_limit })
-  }, [dns.data, dns.stale, form])
-
-  const submit = (e: FormEvent) => {
-    e.preventDefault()
-    if (!form) return
-    void run(
-      async () => {
-        await api.dnsSettings(form)
-        snack('DNS settings applied.')
-      },
-      { scrollUp: true },
-    )
-  }
+  const { form, set, dirty, seeded, busy, error, discard, formProps } = useEditForm({
+    source: dns,
+    pick: (d): DNSSettings => ({ enabled: d.enabled, listen: d.listen, allow: d.allow, rate_limit: d.rate_limit }),
+    blank: { enabled: false, listen: [], allow: [], rate_limit: 0 },
+    save: (form) => api.dnsSettings(form),
+    done: () => 'DNS settings applied.',
+  })
 
   if (dns.error) return <Banner tone="error">{dns.error}</Banner>
-  if (!form) return <Spinner />
+  if (!seeded) return <Spinner />
   return (
     <div className="max-w-[720px]">
       <PageHeader title="DNS" subtitle="Whether this agent answers DNS, on which addresses, and for which clients. Applied at once when you save." />
       {error && <Banner tone="error" className="mb-5">{error}</Banner>}
-      <form onSubmit={submit} className="grid gap-4">
+      <form {...formProps} className="grid gap-4">
         <Card>
           <Switch
             label="Serve DNS"
             description="Off: the agent answers no DNS at all; sites are still served."
             checked={form.enabled}
-            onChange={(enabled) => setForm((f) => f && { ...f, enabled })}
+            onChange={set('enabled')}
           />
         </Card>
         <Card>
           <ListField
             label="Listen addresses"
             values={form.listen}
-            onChange={(listen) => setForm((f) => f && { ...f, listen })}
+            onChange={set('listen')}
             placeholder="e.g. 10.0.50.63"
             validate={isCIDR}
             empty="The agent's address."
@@ -55,7 +42,7 @@ export function DNSSettingsPage() {
           <ListField
             label="Allowed clients"
             values={form.allow}
-            onChange={(allow) => setForm((f) => f && { ...f, allow })}
+            onChange={set('allow')}
             placeholder="e.g. 10.0.50.0/24"
             validate={isCIDR}
             empty="Nobody: every query is refused."
@@ -68,12 +55,12 @@ export function DNSSettingsPage() {
               label="Queries a second per client"
               type="number"
               value={form.rate_limit === 0 ? '' : String(form.rate_limit)}
-              onChange={(v) => setForm((f) => f && { ...f, rate_limit: Math.max(0, Math.floor(Number(v) || 0)) })}
+              onChange={(v) => set('rate_limit')(Math.max(0, Math.floor(Number(v) || 0)))}
               help="Past it, REFUSED, with a burst of twice that. Empty: no limit. Raise it for an agent that forwards a whole zone here."
             />
           </div>
         </Card>
-        <FormActions busy={busy} cancel="/settings" />
+        {dirty && <UnsavedBar busy={busy} onDiscard={discard} />}
       </form>
     </div>
   )

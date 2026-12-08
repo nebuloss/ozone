@@ -1,6 +1,7 @@
-import { useState, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react'
 import { Icon, type IconName } from '../icons'
 import { ButtonBase, FilledButton, IconButton, TextButton, TonalButton } from './buttons'
+import { useAction, useSnack } from './overlay'
 
 /* Form fields, and the pieces around them: filters, a form's footer, the unsaved bar. */
 
@@ -427,4 +428,92 @@ export function UnsavedBar({ busy, onDiscard }: { busy: boolean; onDiscard: () =
       </FilledButton>
     </div>
   )
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+/**
+ * A form that edits what a page loaded (source, a useLoad), the way every
+ * edit page behaves. While nothing is changed, the form follows the latest
+ * data (another tab saving, a check); once something is typed it stops, so
+ * nothing typed is overwritten, and it is dirty until saved or discarded.
+ * A save makes what was saved the baseline, and the form follows the data
+ * again; discard() goes back to the latest data.
+ *
+ * pick turns the data into the form, or undefined while there is nothing to
+ * edit (a new item): the form then stays as blank started it. save sends the
+ * form; done, after a successful save, says what to tell (a snackbar) and may
+ * navigate. A failure is kept in error, and the page goes up to show it.
+ *
+ * Spread formProps on the <form>: it submits, and marks the form tracked,
+ * and unsaved while dirty, for update.ts to know whether a reload is safe.
+ */
+export function useEditForm<D, T extends object, R>({
+  source,
+  pick,
+  blank,
+  save,
+  done,
+}: {
+  source: { data: D | null; stale: boolean }
+  pick: (data: D) => T | undefined
+  blank: T
+  save: (form: T) => Promise<R>
+  done?: (r: R, form: T) => string | void
+}) {
+  const [saved, setSaved] = useState<T>(blank)
+  const [form, setForm] = useState<T>(blank)
+  // Whether the form has been taken from the data at least once.
+  const [seeded, setSeeded] = useState(false)
+  const { run, busy, error, setError } = useAction()
+  const snack = useSnack()
+  const savedRef = useRef(saved)
+  savedRef.current = saved
+
+  // Only the fresh read is followed, not a remembered one shown meanwhile;
+  // and only a change of what pick makes of it, not every read again.
+  const fresh = source.data !== null && !source.stale ? pick(source.data) : undefined
+  const freshKey = fresh === undefined ? '' : JSON.stringify(fresh)
+  useEffect(() => {
+    if (fresh === undefined) return
+    const was = savedRef.current
+    setSaved(fresh)
+    setForm((f) => (same(f, was) ? fresh : f))
+    setSeeded(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [freshKey])
+
+  const dirty = !same(form, saved)
+  const set =
+    <K extends keyof T>(k: K) =>
+    (v: T[K]) =>
+      setForm((f) => ({ ...f, [k]: v }))
+  const discard = () => {
+    setForm(saved)
+    setError('')
+  }
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault()
+    const sent = form
+    void run(
+      async () => {
+        const r = await save(sent)
+        setSaved(sent)
+        const said = done?.(r, sent)
+        if (said) snack(said)
+      },
+      { scrollUp: true },
+    )
+  }
+  return {
+    form,
+    set,
+    setForm,
+    dirty,
+    seeded,
+    busy,
+    error,
+    discard,
+    formProps: { onSubmit, 'data-tracked': true, 'data-unsaved': dirty || undefined },
+  }
 }

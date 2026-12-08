@@ -153,3 +153,88 @@ export function Fact({ label, children }: { label: string; children: ReactNode }
     </div>
   )
 }
+
+export type StatTone = 'ok' | 'warn' | 'bad'
+
+/**
+ * How a tile looks, by size and tone. A large tile (the summary's) is
+ * filled with its tone's container; a small one (a figure among others in
+ * a card, a check) stays light, and its tone colours its icon, and for bad
+ * its value and its edge.
+ */
+const tileLook = {
+  lg: {
+    box: 'gap-1 px-5 py-4',
+    label: 'gap-2 font-medium',
+    value: 'text-[32px] leading-10',
+    plain: 'bg-surface-low',
+    tone: { ok: toneLook.ok, warn: toneLook.warn, bad: toneLook.bad },
+  },
+  sm: {
+    box: 'gap-0.5 px-4 py-3',
+    label: 'gap-1.5 text-xs font-medium',
+    value: 'text-xl leading-7',
+    plain: 'bg-surface-lowest',
+    tone: {
+      ok: 'bg-surface-lowest',
+      warn: 'bg-warning-container/60',
+      bad: 'bg-error-container/60 shadow-[inset_0_0_0_1px_var(--color-error)]',
+    },
+  },
+} as const
+
+const tileIconTone = { ok: 'text-success', warn: 'text-warning', bad: 'text-error' } as const
+
+/**
+ * One figure or state with its label, and a hint under it: the summary's
+ * big tiles (lg), a card's figures and a site's checks (sm). With `to` the
+ * whole tile is a link to where it is dealt with. Put them in a TileGrid.
+ */
+export function StatTile({
+  label,
+  value,
+  hint,
+  icon,
+  tone,
+  to,
+  size = 'sm',
+  sentence,
+}: {
+  label: ReactNode
+  value: ReactNode
+  hint?: ReactNode
+  icon?: IconName
+  tone?: StatTone
+  to?: string
+  size?: 'lg' | 'sm'
+  /** The value is a sentence (a check's result), not a figure: body text size. */
+  sentence?: boolean
+}) {
+  const l = tileLook[size]
+  // A filled tile's text is its container's colour, softened; a light one's
+  // is the muted variant.
+  const muted = size === 'lg' && tone ? 'opacity-85' : 'text-on-surface-variant'
+  const body = (
+    <>
+      <span className={`flex items-center ${l.label} ${muted}`}>
+        {icon && <Icon name={icon} className={size === 'sm' ? `size-4 ${tone ? tileIconTone[tone] : ''}` : 'size-5'} />}
+        {label}
+      </span>
+      <span className={`break-words tabular-nums ${sentence ? 'text-sm leading-5' : l.value} ${size === 'sm' ? (tone === 'bad' ? 'text-error' : 'text-on-surface') : ''}`}>{value}</span>
+      {hint !== undefined && <span className={`text-xs break-words ${muted}`}>{hint}</span>}
+    </>
+  )
+  const cls = `flex min-w-0 flex-col rounded-[var(--radius-md3-l)] ${l.box} ${tone ? l.tone[tone] : l.plain}`
+  return to ? (
+    <Link to={to} className={`state-layer text-inherit no-underline ${cls}`}>
+      {body}
+    </Link>
+  ) : (
+    <div className={cls}>{body}</div>
+  )
+}
+
+/** StatTiles side by side, as many to a row as fit. */
+export function TileGrid({ children, className = '' }: { children: ReactNode; className?: string }) {
+  return <div className={`grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-3 ${className}`}>{children}</div>
+}

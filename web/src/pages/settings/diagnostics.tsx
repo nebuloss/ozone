@@ -1,7 +1,7 @@
-import { useEffect, type ReactNode } from 'react'
+import { useEffect } from 'react'
 import { api, type Diagnostics } from '../../api'
 import { ApplySaved } from '../../components/apply-saved'
-import { Banner, Card, CardTitle, Chip, PageHeader, Spinner, fmtBytes, fmtSince, useLive, useLoad } from '../../kit'
+import { Banner, Card, CardTitle, Chip, PageHeader, Spinner, StatTile, TileGrid, fmtBytes, fmtSince, useLive, useLoad } from '../../kit'
 import { TOPICS } from '../../live'
 
 /*
@@ -22,20 +22,6 @@ const POLL_MS = 5000
 const bytes = (n: number) => fmtBytes(n, true)
 
 const count = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${(n / 1e3).toFixed(1)}k` : n.toLocaleString())
-
-function Stat({ label, value, hint }: { label: string; value: ReactNode; hint?: ReactNode }) {
-  return (
-    <div className="flex min-w-0 flex-col gap-0.5 rounded-[var(--radius-md3-l)] bg-surface-lowest px-4 py-3">
-      <span className="text-xs font-medium tracking-wide text-on-surface-variant uppercase">{label}</span>
-      <span className="text-2xl leading-8 text-on-surface tabular-nums">{value}</span>
-      {hint !== undefined && <span className="truncate text-xs text-on-surface-variant">{hint}</span>}
-    </div>
-  )
-}
-
-function Stats({ children }: { children: ReactNode }) {
-  return <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{children}</div>
-}
 
 /** One bar a row: a label, its share of the whole, and the figure. */
 function Bars({ rows, tone }: { rows: { key: string; label: string; value: number; bad?: boolean }[]; tone?: string }) {
@@ -117,12 +103,12 @@ export function DiagnosticsPage() {
           </Banner>
         )}
         {a ? (
-          <Stats>
-            <Stat label="Up for" value={fmtSince(a.started)} hint={`since ${new Date(a.started).toLocaleString()}`} />
-            <Stat label="Memory" value={bytes(a.heap_bytes)} hint={`${bytes(a.sys_bytes)} from the system`} />
-            <Stat label="Goroutines" value={count(a.goroutines)} hint={`${count(a.gc_runs)} garbage collections`} />
-            <Stat label="Go" value={<span className="font-mono text-lg">{a.go_version.replace(/^go/, '')}</span>} />
-          </Stats>
+          <TileGrid>
+            <StatTile label="Up for" value={fmtSince(a.started)} hint={`since ${new Date(a.started).toLocaleString()}`} />
+            <StatTile label="Memory" value={bytes(a.heap_bytes)} hint={`${bytes(a.sys_bytes)} from the system`} />
+            <StatTile label="Goroutines" value={count(a.goroutines)} hint={`${count(a.gc_runs)} garbage collections`} />
+            <StatTile label="Go" value={<span className="font-mono text-lg">{a.go_version.replace(/^go/, '')}</span>} />
+          </TileGrid>
         ) : (
           <Banner tone="error">The agent doesn't answer: {data.agent_error ?? 'unknown error'}</Banner>
         )}
@@ -135,12 +121,12 @@ export function DiagnosticsPage() {
             <p className="m-0 text-sm">This agent serves no DNS.</p>
           ) : (
             <div className="grid gap-5">
-              <Stats>
-                <Stat label="Queries" value={count(asked)} />
-                <Stat label="Cache hits" value={answered === 0 ? '–' : `${Math.round((cached / answered) * 100)}%`} hint="forwarded to a default server; servers for named domains are never cached" />
-                <Stat label="In the cache" value={count(dns.cache_entries)} hint="answers kept" />
-                <Stat label="Failed" value={count(failed)} hint={asked === 0 ? undefined : `${((failed / asked) * 100).toFixed(1)}% of queries`} />
-              </Stats>
+              <TileGrid>
+                <StatTile label="Queries" value={count(asked)} />
+                <StatTile label="Cache hits" value={answered === 0 ? '–' : `${Math.round((cached / answered) * 100)}%`} hint="forwarded to a default server; servers for named domains are never cached" />
+                <StatTile label="In the cache" value={count(dns.cache_entries)} hint="answers kept" />
+                <StatTile label="Failed" value={count(failed)} hint={asked === 0 ? undefined : `${((failed / asked) * 100).toFixed(1)}% of queries`} />
+              </TileGrid>
               {results.length > 0 && (
                 <Bars rows={results.map((r) => ({ key: r.key, label: RESULTS[r.key]?.label ?? r.key, value: r.value, bad: RESULTS[r.key]?.bad }))} />
               )}
@@ -161,12 +147,12 @@ export function DiagnosticsPage() {
         <Card>
           <CardTitle description="The recent requests and queries the Requests page shows, kept in the agent's memory.">Request log</CardTitle>
           <div className="grid gap-3">
-            <Stats>
-              <Stat label="Kept" value={count(a.log.held)} hint={`of ${count(a.log.capacity)}`} />
-              <Stat label="Recorded" value={count(a.log.total)} hint="since the agent started" />
-              <Stat label="Goes back" value={a.log.oldest ? fmtSince(a.log.oldest) : '–'} hint={a.log.oldest ? new Date(a.log.oldest).toLocaleString() : 'nothing yet'} />
-              <Stat label="Full" value={`${Math.round((a.log.held / Math.max(1, a.log.capacity)) * 100)}%`} hint={a.log.held >= a.log.capacity ? 'the oldest go first' : undefined} />
-            </Stats>
+            <TileGrid>
+              <StatTile label="Kept" value={count(a.log.held)} hint={`of ${count(a.log.capacity)}`} />
+              <StatTile label="Recorded" value={count(a.log.total)} hint="since the agent started" />
+              <StatTile label="Goes back" value={a.log.oldest ? fmtSince(a.log.oldest) : '–'} hint={a.log.oldest ? new Date(a.log.oldest).toLocaleString() : 'nothing yet'} />
+              <StatTile label="Full" value={`${Math.round((a.log.held / Math.max(1, a.log.capacity)) * 100)}%`} hint={a.log.held >= a.log.capacity ? 'the oldest go first' : undefined} />
+            </TileGrid>
           </div>
         </Card>
       )}
@@ -176,23 +162,23 @@ export function DiagnosticsPage() {
           Checks
         </CardTitle>
         {c.error && <Banner tone="error" className="mb-4">{c.error}</Banner>}
-        <Stats>
-          <Stat label="Last run" value={c.at ? `${fmtSince(c.at)} ago` : c.running ? 'running' : 'never'} hint={c.at ? new Date(c.at).toLocaleTimeString() : undefined} />
-          <Stat label="Took" value={`${(c.took_ms / 1000).toFixed(1)} s`} hint={c.took_ms > 5000 ? 'a server or upstream is slow to answer' : undefined} />
-          <Stat label="Passing" value={count(c.ok)} />
-          <Stat label="Failing" value={<span className={c.failing > 0 ? 'text-error' : ''}>{count(c.failing)}</span>} hint={c.failing > 0 ? 'in the notifications' : undefined} />
-        </Stats>
+        <TileGrid>
+          <StatTile label="Last run" value={c.at ? `${fmtSince(c.at)} ago` : c.running ? 'running' : 'never'} hint={c.at ? new Date(c.at).toLocaleTimeString() : undefined} />
+          <StatTile label="Took" value={`${(c.took_ms / 1000).toFixed(1)} s`} hint={c.took_ms > 5000 ? 'a server or upstream is slow to answer' : undefined} />
+          <StatTile label="Passing" value={count(c.ok)} />
+          <StatTile label="Failing" value={count(c.failing)} tone={c.failing > 0 ? 'bad' : undefined} hint={c.failing > 0 ? 'in the notifications' : undefined} />
+        </TileGrid>
       </Card>
 
       <Card>
         <CardTitle description="This web UI's own process, and how changes reach the open tabs.">Web UI</CardTitle>
         <div className="grid gap-5">
-          <Stats>
-            <Stat label="Up for" value={fmtSince(data.ui.started)} />
-            <Stat label="Memory" value={bytes(data.ui.heap_bytes)} hint={`${bytes(data.ui.sys_bytes)} from the system`} />
-            <Stat label="Sessions" value={count(data.sessions)} hint="signed in" />
-            <Stat label="Live tabs" value={count(data.live.streams)} hint={live ? 'this one included' : 'this one is not connected'} />
-          </Stats>
+          <TileGrid>
+            <StatTile label="Up for" value={fmtSince(data.ui.started)} />
+            <StatTile label="Memory" value={bytes(data.ui.heap_bytes)} hint={`${bytes(data.ui.sys_bytes)} from the system`} />
+            <StatTile label="Sessions" value={count(data.sessions)} hint="signed in" />
+            <StatTile label="Live tabs" value={count(data.live.streams)} hint={live ? 'this one included' : 'this one is not connected'} />
+          </TileGrid>
           <table className="w-full border-collapse text-sm">
             <thead>
               <tr className="text-left text-xs text-on-surface-variant">

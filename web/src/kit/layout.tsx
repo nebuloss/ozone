@@ -84,7 +84,7 @@ export function Scroll({ children }: { children: ReactNode }) {
 
 /*
  * One look for every list of things (sites, certificates, DNS names,
- * forwarders): a filled group of rows, each a round mark, a title that
+ * servers): a filled group of rows, each a round mark, a title that
  * opens it, a line under it, chips, and its actions at the end.
  */
 

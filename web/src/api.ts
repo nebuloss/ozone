@@ -63,7 +63,7 @@ export type CheckState = 'ok' | 'fail' | 'info'
 
 export type Group = {
   subject: string
-  kind: 'agent' | 'site' | 'forwarder'
+  kind: 'agent' | 'site' | 'server'
   state: CheckState
   checks: { state: CheckState; detail: string }[]
 }
@@ -77,7 +77,7 @@ export type Overview = {
   https: number
   certificates: number
   next_expiry: Cert | null
-  dns: { listen: string[]; forwarders: number } | null
+  dns: { listen: string[]; servers: number } | null
   checked_at: string
   error?: string
 }

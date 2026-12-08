@@ -656,10 +656,10 @@ func TestOverviewIsCached(t *testing.T) {
 	f.login()
 	var o overviewJSON
 	f.do("GET", "/api/overview?fresh=1", nil, &o) // the startup run had the old report
-	if o.Problems != 1 || len(o.Groups) != 3 || o.Groups[0].Subject != "server Example" || o.Groups[0].Kind != "forwarder" || o.Groups[1].Kind != "agent" || o.Groups[2].Kind != "site" {
+	if o.Problems != 1 || len(o.Groups) != 3 || o.Groups[0].Subject != "server Example" || o.Groups[0].Kind != "server" || o.Groups[1].Kind != "agent" || o.Groups[2].Kind != "site" {
 		t.Fatalf("overview: %+v", o)
 	}
-	if len(o.Info) != 1 || o.Sites != 2 || o.HTTPS != 2 || o.NextExpiry == nil || o.DNS == nil || o.DNS.Forwarders != 1 {
+	if len(o.Info) != 1 || o.Sites != 2 || o.HTTPS != 2 || o.NextExpiry == nil || o.DNS == nil || o.DNS.Servers != 1 {
 		t.Fatalf("overview facts: %+v", o)
 	}
 	f.mu.Lock()
@@ -678,6 +678,28 @@ func TestOverviewIsCached(t *testing.T) {
 	f.mu.Unlock()
 	if runs != before+1 {
 		t.Fatalf("fresh didn't run the checks (%d runs)", runs)
+	}
+}
+
+// The overview calls the DNS upstreams servers, as the UI does: the count is
+// "servers" and a server's checks are a group of kind "server".
+func TestOverviewNamesServers(t *testing.T) {
+	f := newFixture(t)
+	f.mu.Lock()
+	f.report.Checks = append(f.report.Checks, agentcmd.Result{State: agentcmd.OK, Subject: "server Example", Detail: "10.0.10.1:53 answers"})
+	f.mu.Unlock()
+	f.login()
+	code, body := f.do("GET", "/api/overview?fresh=1", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("overview: %d %s", code, body)
+	}
+	for _, want := range []string{`"servers":1`, `"subject":"server Example","kind":"server"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("overview lacks %s: %s", want, body)
+		}
+	}
+	if strings.Contains(strings.ToLower(body), "forwarder") {
+		t.Errorf("overview still says forwarder: %s", body)
 	}
 }
 
