@@ -13,6 +13,7 @@ import {
   IconButton,
   List,
   ListField,
+  Scroll,
   ListRow,
   PageHeader,
   SectionTitle,
@@ -142,7 +143,7 @@ export function DNSPage() {
       {error && <Banner tone="error">{error}</Banner>}
       {loading && !data && <Spinner />}
       {data && (
-        <div className="grid gap-8">
+        <div className="flex min-h-0 flex-1 flex-col gap-8">
           {!data.enabled && (
             <Banner tone="warn">
               DNS is off: this agent answers no queries. Switch it on in <Link to="/settings/dns">Settings › DNS</Link>.
@@ -175,6 +176,8 @@ export function DNSPage() {
             )}
           </div>
 
+          <Scroll>
+          <div className="grid gap-8">
           {nothing && <Empty>Nothing matches.</Empty>}
 
           {showInternal && (showSites || groups.length > 0 || t === '') && (
@@ -280,6 +283,8 @@ export function DNSPage() {
               )}
             </section>
           )}
+          </div>
+          </Scroll>
         </div>
       )}
       {adding !== null && <AddDialog what={adding} onClose={() => setAdding(null)} />}
@@ -777,7 +782,7 @@ export function SitesDNSPage() {
   const names = data.zones.flatMap((z) => z.names).sort((a, b) => a.name.localeCompare(b.name))
 
   return (
-    <div className="grid max-w-[960px] gap-6">
+    <div className="flex min-h-0 max-w-[960px] flex-1 flex-col gap-6">
       <PageHeader
         title="Sites"
         subtitle="Built in: each site's name is answered with this agent's address. It follows the Sites list, and can't be edited here."
@@ -787,11 +792,12 @@ export function SitesDNSPage() {
           </TonalButton>
         }
       />
-      <section>
+      <section className="flex min-h-0 flex-1 flex-col">
         <SectionTitle aside={<Chip>{names.length}</Chip>}>Names</SectionTitle>
         {names.length === 0 ? (
           <Empty>No sites yet.</Empty>
         ) : (
+          <Scroll>
           <List>
             {names.map((n) => (
               <ListRow
@@ -809,6 +815,7 @@ export function SitesDNSPage() {
               />
             ))}
           </List>
+          </Scroll>
         )}
       </section>
     </div>
@@ -877,7 +884,7 @@ export function GroupPage({ name }: { name: string }) {
   const full = (id: number) => data?.records.find((r) => r.id === id) ?? null
 
   return (
-    <div className="grid max-w-[960px] gap-6">
+    <div className="flex min-h-0 max-w-[960px] flex-1 flex-col gap-6">
       <PageHeader
         title={creating ? 'New record group' : group!.name}
         subtitle="Static records, answered by this agent for their exact names before any upstream server is asked."
@@ -913,7 +920,7 @@ export function GroupPage({ name }: { name: string }) {
       />
       {error && <Banner tone="error">{error}</Banner>}
       {group && (
-        <section>
+        <section className="flex min-h-0 flex-1 flex-col">
           <SectionTitle
             aside={
               <TextButton icon="add" onClick={() => setRecord('new')}>
@@ -926,6 +933,7 @@ export function GroupPage({ name }: { name: string }) {
           {group.records.length === 0 ? (
             <Empty action={<FilledButton icon="add" onClick={() => setRecord('new')}>Add a record</FilledButton>}>No records in this group yet.</Empty>
           ) : (
+            <Scroll>
             <List>
               {group.records.map((r) => (
                 <ListRow
@@ -967,6 +975,7 @@ export function GroupPage({ name }: { name: string }) {
                 />
               ))}
             </List>
+            </Scroll>
           )}
         </section>
       )}

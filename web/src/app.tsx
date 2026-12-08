@@ -107,7 +107,13 @@ function Shell({ session, onSignedOut }: { session: Session; onSignedOut: () => 
   const [, item = '', page = ''] = parts
   // Pages that fit the window: the page doesn't scroll, their list fills
   // what is left and scrolls within.
-  const fit = tab === 'overview' || tab === 'logs' || (tab === 'sites' && page === 'logs')
+  const fit =
+    tab === 'overview' ||
+    tab === 'logs' ||
+    (tab === 'sites' && (item === '' || page === 'logs')) ||
+    (tab === 'certificates' && item === '') ||
+    (tab === 'dns' && !(item === 'servers' && page !== '') && !(item === 'groups' && page === 'new')) ||
+    (tab === 'settings' && item === 'configuration')
   // Every screen reads afresh when it mounts, so a change needs no relay.
   const changed = useCallback(() => {}, [])
 

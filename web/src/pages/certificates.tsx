@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { api, type Cert } from '../api'
 import { Icon } from '../icons'
-import { Banner, Chip, Empty, List, ListRow, PageHeader, SearchField, Spinner, fmtDay, useLoad } from '../kit'
+import { Banner, Chip, Empty, List, Scroll, ListRow, PageHeader, SearchField, Spinner, fmtDay, useLoad } from '../kit'
 import { READS } from '../live'
 import { certHref } from '../router'
 
@@ -71,6 +71,7 @@ export function Certificates() {
                 : 'No certificate matches.'}
             </Empty>
           ) : (
+            <Scroll>
             <List>
               {rows.map((c) => (
                 <ListRow
@@ -96,6 +97,7 @@ export function Certificates() {
                 />
               ))}
             </List>
+            </Scroll>
           )}
         </>
       )}

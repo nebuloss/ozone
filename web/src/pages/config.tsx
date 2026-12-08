@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { api, type ConfigView, type Origin, type Session, type Setting } from '../api'
 import { Icon } from '../icons'
-import { Banner, Card, CardTitle, Chip, FilledButton, ListField, PageHeader, Spinner, useLoad, useSnack } from '../kit'
+import { Banner, Card, CardTitle, Chip, FilledButton, ListField, PageHeader, Scroll, Spinner, useLoad, useSnack } from '../kit'
 import { READS } from '../live'
 import { Link } from '../router'
 import { isCIDR } from './dns'
@@ -59,7 +59,7 @@ export function ConfigurationPage() {
       {error && <Banner tone="error">{error}</Banner>}
       {loading && !data && <Spinner />}
       {data && (
-        <Card>
+        <Card className="flex min-h-0 flex-1 flex-col">
           <div className="mb-5 grid gap-3">
             <Banner>
               What provisioning owns (the agent's name and address, the certificates' files) is read from{' '}
@@ -68,6 +68,7 @@ export function ConfigurationPage() {
             </Banner>
             {data.error && <Banner tone="error">The configuration doesn't load: {data.error}</Banner>}
           </div>
+          <Scroll>
           <div className="grid gap-6">
             {groups.map((g) => (
               <section key={g.name}>
@@ -104,6 +105,7 @@ export function ConfigurationPage() {
               </section>
             ))}
           </div>
+          </Scroll>
         </Card>
       )}
     </>

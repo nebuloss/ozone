@@ -5,6 +5,7 @@ import {
   Banner,
   Card,
   CardTitle,
+  Scroll,
   ListField,
   Chip,
   Empty,
@@ -99,6 +100,7 @@ export function Sites({ filter, onChange }: { filter: 'all' | 'https' | 'http'; 
               {data.sites.length === 0 ? 'No sites yet. A site is a name, an upstream, and a certificate for HTTPS.' : 'No site matches.'}
             </Empty>
           ) : (
+            <Scroll>
             <List>
               {rows.map((s) => (
                 <ListRow
@@ -142,6 +144,7 @@ export function Sites({ filter, onChange }: { filter: 'all' | 'https' | 'http'; 
                 />
               ))}
             </List>
+            </Scroll>
           )}
         </>
       )}

@@ -777,6 +777,15 @@ export function Avatar({ icon, tone = 'primary' }: { icon: IconName; tone?: Mark
  * the group rounded large at its ends and small between rows. No divider
  * lines: the gaps are the dividers.
  */
+/**
+ * On a page that fits the window (Shell's fit pages): the part that grows,
+ * filling the height left and scrolling within. Never under 12rem: on a
+ * short window the page scrolls instead.
+ */
+export function Scroll({ children }: { children: ReactNode }) {
+  return <div className="-mx-1 min-h-[12rem] flex-1 overflow-y-auto px-1 pb-1">{children}</div>
+}
+
 export function List({ children }: { children: ReactNode }) {
   return <ul className="m-0 flex list-none flex-col gap-0.5 p-0">{children}</ul>
 }
