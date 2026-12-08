@@ -284,7 +284,7 @@ check "first run: the UI says it has no account" expect_out '"needs_setup":true'
 check "  logging in says to run ozone passwd" expect_out "There is no account yet: run ozone passwd on the agent." \
 	curl -s -H 'Content-Type: application/json' --data '{"user":"admin","password":"staging password 1"}' "$UI/api/login"
 check "  the web can't set it" expect_out "404" api POST /api/setup '{"user":"evil","password":"another password"}'
-check "  a short password is refused by ozone passwd" expect_out "at least 12 characters" \
+check "  a short password is refused by ozone passwd" expect_out "at least 8 characters" \
 	bash -c "echo short | '$OZONE' passwd --user admin --config '$T/srv.yaml'"
 check "  ozone passwd sets it" bash -c "echo 'staging password 1' | '$OZONE' passwd --user admin --config '$T/srv.yaml'"
 check "  the UI knows" expect_out '"needs_setup":false' api GET /api/session
