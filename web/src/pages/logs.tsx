@@ -240,7 +240,7 @@ export function Logs({ host }: { host?: string }) {
           </Empty>
         ) : (
           <>
-            <div className="isolate max-h-[70vh] overflow-auto rounded-[var(--radius-md3-l)] bg-surface-lowest ring-1 ring-outline-variant/60">
+            <div className="isolate min-h-[12rem] flex-1 overflow-auto rounded-[var(--radius-md3-l)] bg-surface-lowest ring-1 ring-outline-variant/60">
               <table className="w-full min-w-max border-collapse text-sm">
                 <thead>
                   <tr>
@@ -408,9 +408,19 @@ function Detail({ e, onClose }: { e: LogEntry; onClose: () => void }) {
 /** The newest few, for the overview: follows the log, links to it. */
 export function RecentRequests() {
   const { rows, error } = useLog(false)
-  const recent = (rows ?? []).slice(0, 8)
+  // As many rows as fit the height left (a row is 48 px, 2 px apart).
+  const box = useRef<HTMLDivElement>(null)
+  const [fits, setFits] = useState(8)
+  useEffect(() => {
+    const el = box.current
+    if (!el) return
+    const ro = new ResizeObserver(() => setFits(Math.max(0, Math.floor((el.clientHeight + 2) / 50))))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [rows === null])
+  const recent = (rows ?? []).slice(0, fits)
   return (
-    <section>
+    <section className={`flex min-h-0 flex-1 flex-col ${rows !== null && fits === 0 ? 'invisible' : ''}`}>
       <SectionTitle
         aside={
           <Link to="/logs" className="text-sm">
@@ -426,6 +436,7 @@ export function RecentRequests() {
         (recent.length === 0 ? (
           <Empty>Nothing yet: requests show here as they are answered.</Empty>
         ) : (
+          <div ref={box} className="min-h-0 flex-1 overflow-hidden">
           <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
             {recent.map((e) => (
               <li key={e.seq} className="flex min-h-12 items-center gap-3 rounded-[var(--radius-md3-xs)] bg-surface-container px-4 py-2 text-sm first:rounded-t-[var(--radius-md3-l)] last:rounded-b-[var(--radius-md3-l)]">
@@ -439,6 +450,7 @@ export function RecentRequests() {
               </li>
             ))}
           </ul>
+          </div>
         ))}
     </section>
   )

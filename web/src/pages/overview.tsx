@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { api, type Group, type Overview as OverviewData } from '../api'
 import { Icon, type IconName } from '../icons'
-import { Banner, Card, CardTitle, DomainName, Empty, FilledButton, PageHeader, SectionTitle, Spinner, useLoad, useSnack, fmtDay } from '../kit'
+import { Banner, Card, CardTitle, FilledButton, PageHeader, SectionTitle, Spinner, useLoad, useSnack, fmtDay } from '../kit'
 import { READS } from '../live'
 import { RecentRequests } from './logs'
 import { dnsHref } from '../route'
@@ -69,7 +69,9 @@ export function GroupCard({ g, link = true }: { g: Group; link?: boolean }) {
         }
         aside={href && link ? <Link to={href} className="text-sm">Open</Link> : undefined}
       >
-        <DomainName name={g.subject} />
+        <span className="block truncate" title={g.subject}>
+          {g.subject}
+        </span>
       </CardTitle>
       <ul className="m-0 list-none p-0">
         {g.checks.map((c, i) => (
@@ -140,7 +142,7 @@ export function Overview({ onChange }: { onChange: () => void }) {
       {data && (
         <>
           {data.error && <Banner tone="error" className="mb-6">{data.error}</Banner>}
-          <div className="mb-8 grid grid-cols-[repeat(auto-fit,minmax(210px,1fr))] gap-3">
+          <div className="mb-6 grid grid-cols-[repeat(auto-fit,minmax(210px,1fr))] gap-3">
             {data.problems === 0 ? (
               <Tile icon="ok" label="Health" value="All good" sub="Every check passes." tone="ok" />
             ) : (
@@ -172,23 +174,22 @@ export function Overview({ onChange }: { onChange: () => void }) {
             )}
           </div>
 
-          <SectionTitle>Problems</SectionTitle>
-          {problems.length === 0 ? (
-            <Empty>Nothing to fix: every site resolves, serves its certificate and reaches its upstream.</Empty>
-          ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(320px,1fr))] items-start gap-3">
-              {problems.map((g) => (
-                <GroupCard key={g.subject} g={g} />
-              ))}
-            </div>
+          {problems.length > 0 && (
+            <>
+              <SectionTitle>Problems</SectionTitle>
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(320px,1fr))] items-start gap-3">
+                {problems.map((g) => (
+                  <GroupCard key={g.subject} g={g} />
+                ))}
+              </div>
+            </>
           )}
-          <p className="mt-6 text-xs text-on-surface-variant">
-            Checked {new Date(data.checked_at).toLocaleTimeString()}
-            · {data.groups.length - problems.length} of {data.groups.length} checks pass · <Link to="/settings/diagnostics">Diagnostics</Link>
+          <p className={`${problems.length > 0 ? 'mt-4' : 'mt-0'} mb-0 text-xs text-on-surface-variant`}>
+            Checked {new Date(data.checked_at).toLocaleTimeString()} · {data.groups.length - problems.length} of {data.groups.length} checks pass · <Link to="/settings/diagnostics">Diagnostics</Link>
           </p>
         </>
       )}
-      <div className="mt-8">
+      <div className="mt-6 flex min-h-0 flex-1 flex-col">
         <RecentRequests />
       </div>
     </>

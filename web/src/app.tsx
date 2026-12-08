@@ -105,6 +105,9 @@ function Shell({ session, onSignedOut }: { session: Session; onSignedOut: () => 
   const { path, parts } = useLocation()
   const tab = tabOf(path)
   const [, item = '', page = ''] = parts
+  // Pages that fit the window: the page doesn't scroll, their list fills
+  // what is left and scrolls within.
+  const fit = tab === 'overview' || tab === 'logs' || (tab === 'sites' && page === 'logs')
   // Every screen reads afresh when it mounts, so a change needs no relay.
   const changed = useCallback(() => {}, [])
 
@@ -124,8 +127,8 @@ function Shell({ session, onSignedOut }: { session: Session; onSignedOut: () => 
   }
 
   return (
-    <div className="min-h-dvh">
-      <header className="sticky top-0 z-30 bg-surface/85 backdrop-blur-md">
+    <div className={fit ? 'flex h-dvh flex-col overflow-hidden' : 'min-h-dvh'}>
+      <header className="sticky top-0 z-30 shrink-0 bg-surface/85 backdrop-blur-md">
         <div className={`mx-auto flex ${MEASURE} items-center justify-between gap-4 px-4 pt-4 sm:px-6`}>
           <div className="flex min-w-0 items-center gap-3">
             <Mark className="size-10 shrink-0" />
@@ -148,14 +151,16 @@ function Shell({ session, onSignedOut }: { session: Session; onSignedOut: () => 
         </div>
       </header>
 
-      <div className={`mx-auto w-full ${MEASURE} px-4 sm:px-6 md:flex md:items-start md:gap-8 md:pt-6`}>
+      <div
+        className={`mx-auto w-full ${MEASURE} px-4 sm:px-6 md:flex md:gap-8 md:pt-6 ${fit ? 'flex min-h-0 flex-1 flex-col md:flex-row md:items-stretch' : 'md:items-start'}`}
+      >
         <aside className="hidden w-56 shrink-0 md:sticky md:top-32 md:block">
           <NavRail level={navLevel(path)} />
         </aside>
         <div className="pt-4 md:hidden">
           <NavRail level={navLevel(path)} row />
         </div>
-        <main key={path} className="min-w-0 flex-1 pt-6 pb-16 md:pt-0">
+        <main key={path} className={`min-w-0 flex-1 pt-6 md:pt-0 ${fit ? 'flex min-h-0 flex-col overflow-y-auto pb-6' : 'pb-16'}`}>
           {tab === 'overview' && <Overview onChange={changed} />}
           {tab === 'sites' &&
             (item === '' ? (
