@@ -29,29 +29,32 @@ func TestConfigView(t *testing.T) {
 		groups[s.Group] = true
 	}
 	for key, want := range map[string]string{
-		"Agent/name":                  "file=dev",
-		"Agent/admin_listen":          "default=localhost:2019",
-		"Agent/database":              "file=" + f.db.Path(),
-		"Agent/proxy_protocol":        "default=",
-		"Zones/dev.example.org":       "database=authoritative",
-		"DNS/enabled":                 "database=on",
-		"DNS/listen":                  "default=10.0.50.1",
-		"DNS/allow":                   "database=10.0.50.0/24",
-		"DNS servers/Example":         "database=10.0.10.1 · for example.com · no fallback",
-		"Records/hermes.example.net":  "database=A 192.0.2.10 · Example overrides",
-		"Web UI/ui.name":              "file=proxy.dev.example.org",
-		"Certificates/dev":            "file=",
-		"Sites/first.dev.example.org": "database=http://10.0.50.9:80 · HTTPS with dev",
-		"Sites/proxy.dev.example.org": "file=http://127.0.0.1:2080 · HTTPS with dev",
+		"Agent/name":                "file=dev",
+		"Agent/admin_listen":        "default=localhost:2019",
+		"Agent/database":            "file=" + f.db.Path(),
+		"Listening/HTTP":            "derived=10.0.50.1:80",
+		"Listening/HTTPS":           "derived=10.0.50.1:443",
+		"Web UI/ui.name":            "file=proxy.dev.example.org",
+		"Web UI/ui.trusted_proxies": "default=none",
+		"Certificates/dev":          "file=",
 	} {
 		if got := origin[key]; got != want && !(strings.HasSuffix(want, "=") && strings.HasPrefix(got, want)) {
 			t.Errorf("%s: %q, want %q", key, got, want)
 		}
 	}
-	for _, g := range []string{"Agent", "Zones", "DNS", "DNS servers", "Records", "Web UI", "Certificates", "Sites"} {
+	for _, g := range []string{"Agent", "Listening", "Web UI", "Certificates"} {
 		if !groups[g] {
 			t.Errorf("group %s missing", g)
 		}
+	}
+	// What the UI edits has its own pages, not this view.
+	for _, g := range []string{"Zones", "DNS", "DNS servers", "Records", "Sites"} {
+		if groups[g] {
+			t.Errorf("group %s shown", g)
+		}
+	}
+	if !strings.Contains(v.Content, "address: 10.0.50.1") {
+		t.Errorf("content: %q", v.Content)
 	}
 	if v.Path != f.config || v.Database != f.db.Path() || v.Error != "" {
 		t.Fatalf("path %q, database %q, error %q", v.Path, v.Database, v.Error)

@@ -5,9 +5,9 @@ import { READS } from '../../live'
 import { Link } from '../../router'
 
 /*
- * The configuration, as claudication shows its own: one row per setting,
- * grouped, with where its value comes from: config.yaml for what
- * provisioning owns, the database for what these pages edit.
+ * What config.yaml decides: one row per setting, grouped, with whether the
+ * file writes it or the default applies, then the file itself. What these
+ * pages edit (zones, DNS, sites, PROXY sources) is on its own pages.
  */
 
 function useConfig() {
@@ -16,7 +16,7 @@ function useConfig() {
 
 function OriginChip({ origin }: { origin: Origin }) {
   if (origin === 'file') return <Chip tone="ok">config.yaml</Chip>
-  if (origin === 'database') return <Chip tone="accent">edited here</Chip>
+  if (origin === 'derived') return <Chip>from address</Chip>
   if (origin === 'running') return <Chip>running</Chip>
   return <Chip>default</Chip>
 }
@@ -53,16 +53,16 @@ export function ConfigurationPage() {
   }
   return (
     <>
-      <PageHeader title="Configuration" subtitle="What the agent runs with, setting by setting, and where each value comes from." />
+      <PageHeader title="Configuration" subtitle="What config.yaml decides, setting by setting, and the file itself. Read-only: it is changed on the agent." />
       {error && <Banner tone="error">{error}</Banner>}
       {loading && !data && <Spinner />}
       {data && (
         <Card className="flex min-h-0 flex-1 flex-col">
           <div className="mb-5 grid gap-3">
             <Banner>
-              What provisioning owns (the agent's name and address, the certificates' files) is read from{' '}
-              <code className="font-mono">{data.path}</code> and changed on the agent. Everything else is kept in{' '}
-              <code className="font-mono">{data.database}</code> and edited from these pages: follow a value to its page.
+              Read from <code className="font-mono">{data.path}</code>, which provisioning owns: edit it on the agent,
+              then restart ozone (and ozone-ui for the <code className="font-mono">ui</code> settings). Zones, DNS, sites and PROXY sources are kept in{' '}
+              <code className="font-mono">{data.database}</code> and edited on their own pages.
             </Banner>
             {data.error && <Banner tone="error">The configuration doesn't load: {data.error}</Banner>}
           </div>
@@ -102,6 +102,18 @@ export function ConfigurationPage() {
                 </ul>
               </section>
             ))}
+            <section>
+              <h3 className="mt-0 mb-2 text-sm font-medium text-on-surface">
+                <code className="font-mono">{data.path}</code>
+              </h3>
+              {data.content ? (
+                <pre className="m-0 overflow-x-auto rounded-[var(--radius-md3-l)] bg-surface-lowest px-4 py-3 font-mono text-sm leading-relaxed whitespace-pre text-on-surface">
+                  {data.content}
+                </pre>
+              ) : (
+                <p className="m-0 text-sm text-on-surface-variant">The file is empty or can't be read.</p>
+              )}
+            </section>
           </div>
           </Scroll>
         </Card>

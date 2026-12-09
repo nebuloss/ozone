@@ -328,7 +328,7 @@ check "    another site's name can't be an alias" expect_out "is the name of sit
 check "  ozone check agrees with the database the UI wrote" expect_out "6 site(s)" oz check srv
 check "  the UI's lookup asks the agent's resolver" expect_out '"values":["127.0.0.2"]' api GET '/api/dns/lookup?name=added.stage.test&type=A'
 check "  the overview answers from the last checks" expect_out '"problems":1' api GET '/api/overview?fresh=1'
-check "  the configuration view says where each value is from" expect_out '"group":"Sites","key":"added.stage.test","value":"http://127.0.0.1:9000 · HTTPS with srv","origin":"database"' api GET /api/config
+check "  the configuration view shows where the sites listen" expect_out '"group":"Listening","key":"HTTPS","value":"127.0.0.2:443","origin":"derived"' api GET /api/config
 check "remove the plain site" expect_out "204" api DELETE /api/sites/plain.stage.test
 check "  gone from DNS" expect_dns 127.0.0.2 plain.stage.test "NXDOMAIN "
 
@@ -418,7 +418,6 @@ check "  a record overriding one name of stage.test" expect_out '"name":"pinned.
 check "    answered by adm itself" expect_dns 127.0.0.4 pinned.stage.test "NOERROR 192.0.2.77"
 check "    the domain's other names still go to srv" expect_dns 127.0.0.4 app.stage.test "NOERROR 127.0.0.2"
 check "      by its DNS server" expect_out '"server":"srv"' curl -s "http://127.0.0.3:2019/ozone/lookup?name=app.stage.test"
-check "  the configuration view files it in its group" expect_out '"key":"pinned.stage.test","value":"A 192.0.2.77 · Stage overrides"' api GET /api/config
 check "a zone" expect_out '"suffix":"lab.test","mode":"explicit","names":[]' api POST /api/dns/zones '{"suffix":"lab.test","mode":"explicit"}'
 check "DNS settings that nobody could query are refused" expect_out "nobody could query it" api PUT /api/dns/settings '{"enabled":true,"listen":["127.0.0.4"],"allow":[]}'
 check "  and nothing changed" expect_dns 127.0.0.4 pinned.stage.test "NOERROR 192.0.2.77"

@@ -189,7 +189,7 @@ export type LogDetail = {
 
 export type LogPage = { boot: string; entries: LogEntry[]; last: number }
 
-export type Origin = 'file' | 'database' | 'default' | 'running'
+export type Origin = 'file' | 'default' | 'derived' | 'running'
 
 export type Setting = { group: string; key: string; value: string; origin: Origin; doc: string; href?: string }
 
@@ -198,6 +198,8 @@ export type ConfigView = {
   path: string
   database: string
   error?: string
+  /** config.yaml as written. */
+  content: string
 }
 
 export class ApiError extends Error {
