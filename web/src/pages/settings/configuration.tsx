@@ -6,7 +6,7 @@ import { Link } from '../../router'
 
 /*
  * What config.yaml decides: one row per setting, grouped, with whether the
- * file writes it or the default applies, then the file itself. What these
+ * file writes it or the default applies. What these
  * pages edit (zones, DNS, sites, PROXY sources) is on its own pages.
  */
 
@@ -17,7 +17,6 @@ function useConfig() {
 function OriginChip({ origin }: { origin: Origin }) {
   if (origin === 'file') return <Chip tone="ok">config.yaml</Chip>
   if (origin === 'derived') return <Chip>from address</Chip>
-  if (origin === 'running') return <Chip>running</Chip>
   return <Chip>default</Chip>
 }
 
@@ -53,7 +52,7 @@ export function ConfigurationPage() {
   }
   return (
     <>
-      <PageHeader title="Configuration" subtitle="What config.yaml decides, setting by setting, and the file itself. Read-only: it is changed on the agent." />
+      <PageHeader title="Configuration" subtitle="What config.yaml decides, setting by setting. Read-only: it is changed on the agent." />
       {error && <Banner tone="error">{error}</Banner>}
       {loading && !data && <Spinner />}
       {data && (
@@ -102,18 +101,6 @@ export function ConfigurationPage() {
                 </ul>
               </section>
             ))}
-            <section>
-              <h3 className="mt-0 mb-2 text-sm font-medium text-on-surface">
-                <code className="font-mono">{data.path}</code>
-              </h3>
-              {data.content ? (
-                <pre className="m-0 overflow-x-auto rounded-[var(--radius-md3-l)] bg-surface-lowest px-4 py-3 font-mono text-sm leading-relaxed whitespace-pre text-on-surface">
-                  {data.content}
-                </pre>
-              ) : (
-                <p className="m-0 text-sm text-on-surface-variant">The file is empty or can't be read.</p>
-              )}
-            </section>
           </div>
           </Scroll>
         </Card>

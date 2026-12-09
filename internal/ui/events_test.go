@@ -53,9 +53,7 @@ func TestConfigView(t *testing.T) {
 			t.Errorf("group %s shown", g)
 		}
 	}
-	if !strings.Contains(v.Content, "address: 10.0.50.1") {
-		t.Errorf("content: %q", v.Content)
-	}
+
 	if v.Path != f.config || v.Database != f.db.Path() || v.Error != "" {
 		t.Fatalf("path %q, database %q, error %q", v.Path, v.Database, v.Error)
 	}

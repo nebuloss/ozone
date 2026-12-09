@@ -12,8 +12,7 @@ import (
 )
 
 // What config.yaml decides, as the agent runs it: one setting per row, each
-// with whether the file writes it or the default applies, and the file
-// itself. Read-only, and only the file's: what the UI edits (zones, DNS,
+// with whether the file writes it or the default applies. Read-only, and only the file's: what the UI edits (zones, DNS,
 // sites, PROXY sources) is on its own pages.
 
 type settingJSON struct {
@@ -21,8 +20,7 @@ type settingJSON struct {
 	Key   string `json:"key"`
 	Value string `json:"value"`
 	// "file": written in config.yaml; "default"; "derived": worked out
-	// from another setting (the ports from address); "running": from the
-	// UI itself.
+	// from another setting (the ports from address).
 	Origin string `json:"origin"`
 	Doc    string `json:"doc"`
 	Href   string `json:"href,omitempty"` // the page that shows it, if one does
@@ -33,7 +31,6 @@ type configViewJSON struct {
 	Path     string        `json:"path"`     // config.yaml
 	Database string        `json:"database"` // the database
 	Error    string        `json:"error"`    // why the configuration doesn't validate, if it doesn't
-	Content  string        `json:"content"`  // config.yaml as written
 }
 
 // set reports whether config.yaml writes key (a dotted path of mappings).
@@ -63,7 +60,6 @@ func (s *Server) configView(w http.ResponseWriter, r *http.Request, _ *session) 
 		out.Error = err.Error()
 	}
 	cb, _ := os.ReadFile(s.cfg.ConfigPath)
-	out.Content = string(cb)
 	raw := map[string]any{}
 	_ = yaml.Unmarshal(cb, &raw)
 	file := func(key string) string {
@@ -91,8 +87,6 @@ func (s *Server) configView(w http.ResponseWriter, r *http.Request, _ *session) 
 	}
 	add("Listening", "HTTPS", https443, "derived", https+" From address.", "")
 
-	add("Web UI", "address", c.UIURL(), "running", "Where this UI is reached.", "")
-	add("Web UI", "version", s.cfg.Version, "running", "The build of ozone running the UI; the agent runs the same binary.", "")
 	listenSrc := "default"
 	if c.UI != nil && c.UI.Listen != "" {
 		listenSrc = "file"
