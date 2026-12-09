@@ -116,6 +116,15 @@
                       "handle": [
                         {
                           "handler": "reverse_proxy",
+                          "headers": {
+                            "request": {
+                              "set": {
+                                "Host": [
+                                  "{http.request.host}"
+                                ]
+                              }
+                            }
+                          },
                           "transport": {
                             "keep_alive": {
                               "max_idle_conns_per_host": 1024
@@ -154,6 +163,15 @@
                       "handle": [
                         {
                           "handler": "reverse_proxy",
+                          "headers": {
+                            "request": {
+                              "set": {
+                                "Host": [
+                                  "{http.request.host}"
+                                ]
+                              }
+                            }
+                          },
                           "transport": {
                             "keep_alive": {
                               "max_idle_conns_per_host": 1024

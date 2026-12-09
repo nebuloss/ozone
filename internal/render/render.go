@@ -316,18 +316,25 @@ const upstreamIdle = 1024
 
 func proxy(upstream string, insecure bool) obj {
 	t := obj{"protocol": "http", "keep_alive": obj{"max_idle_conns_per_host": upstreamIdle}}
+	h := obj{
+		"handler":   "reverse_proxy",
+		"upstreams": []obj{{"dial": HostPort(upstream)}},
+		"transport": t,
+	}
 	if strings.HasPrefix(upstream, "https://") {
 		tlsCfg := obj{}
 		if insecure {
 			tlsCfg["insecure_skip_verify"] = true
 		}
 		t["tls"] = tlsCfg
+		// Caddy sends an HTTPS upstream its own address as Host
+		// (10.0.0.3:11443). Apps that check the browser's Origin against
+		// Host reject that: UniFi OS answers its WebSockets with 500, so
+		// the console never updates. Keep the name the visitor asked for,
+		// as plain HTTP upstreams get.
+		h["headers"] = obj{"request": obj{"set": obj{"Host": []string{"{http.request.host}"}}}}
 	}
-	return obj{
-		"handler":   "reverse_proxy",
-		"upstreams": []obj{{"dial": HostPort(upstream)}},
-		"transport": t,
-	}
+	return h
 }
 
 // HostPort is the host:port an http(s) upstream URL dials. The URL must
