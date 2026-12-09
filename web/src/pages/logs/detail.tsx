@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { ApiError, api, type LogEntry, type LogHeader, type LogRecord } from '../../api'
 import { Banner, Card, CardTitle, Dialog, Fact, Facts, Spinner, TextButton, errText, fmtBytes, plural, useSnack } from '../../kit'
+import { Icon } from '../../icons'
 import { Link, siteHref } from '../../router'
 import { logEntryHref, logsHref } from '../../route'
 import { StatusChip, millis, size } from './table'
@@ -164,6 +165,19 @@ function HTTP({ e, missing }: { e: LogEntry; missing: ReactNode }) {
   )
 }
 
+/** Lookups a browser makes: their name is worth opening as a site. */
+const BROWSED = new Set(['A', 'AAAA', 'HTTPS', 'CNAME'])
+
+/** A link out of the app, in a new tab, with the open icon after it. */
+function OutLink({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <a href={href} target="_blank" rel="noreferrer" title={`Open ${href}`} className="inline-flex items-center gap-1 font-mono break-all">
+      {children}
+      <Icon name="open" className="size-4 shrink-0" />
+    </a>
+  )
+}
+
 function DNS({ e, loaded, missing }: { e: LogEntry; loaded: boolean; missing: ReactNode }) {
   const d = e.detail
   return (
@@ -175,7 +189,11 @@ function DNS({ e, loaded, missing }: { e: LogEntry; loaded: boolean; missing: Re
             <span className="font-mono text-xs">{e.time}</span>
           </Fact>
           <Fact label="Name">
-            <span className="font-mono break-all">{e.host}</span>
+            {e.host && BROWSED.has(e.qtype ?? '') ? (
+              <OutLink href={`https://${e.host.replace(/\.$/, '')}/`}>{e.host}</OutLink>
+            ) : (
+              <span className="font-mono break-all">{e.host}</span>
+            )}
           </Fact>
           <Fact label="Type">
             <span className="font-mono">{e.qtype}</span>
