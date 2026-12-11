@@ -245,6 +245,42 @@ the request over the Requests page, after signing in. The id is random
 and stays valid as long as the agent holds the request: 5000 newer ones,
 or a restart of the agent, and the link says it is gone.
 
+#### API tokens
+
+Scripts and agents use the UI's own JSON API with a token instead of the
+password. Make one on **Settings → API tokens**, or from a root shell on
+the agent (a script or an agent working there):
+
+```sh
+T=$(ozone token add deploy-bot --scope sites)   # the secret, alone on stdout
+ozone token list
+ozone token remove deploy-bot
+```
+
+The secret (`ozt_…`) is shown once. Send it as a header, no session or
+CSRF token needed:
+
+```sh
+T=ozt_...
+curl -H "Authorization: Bearer $T" https://ozone.example.org/api/sites
+curl -H "Authorization: Bearer $T" -X POST https://ozone.example.org/api/sites \
+  -d '{"name":"app.example.org","upstream":"http://10.0.50.7:8080","certificate":"main","aliases":[]}'
+curl -H "Authorization: Bearer $T" -X PUT https://ozone.example.org/api/sites/app.example.org -d '{...}'
+curl -H "Authorization: Bearer $T" -X DELETE https://ozone.example.org/api/sites/app.example.org
+```
+
+| Scope | Allows |
+|---|---|
+| `read` | every `GET`: sites, DNS, certificates, overview, logs |
+| `sites` | also `POST`, `PUT` and `DELETE` on `/api/sites` |
+| `full` | also DNS (`/api/dns/...`), settings and apply |
+
+No token reaches `/api/tokens`, `/api/events` or `/api/logout`: managing
+tokens takes a person signed in. A change is checked, applied and logged
+as from the UI, with user `token:<name>`. The database keeps the secret's
+SHA-256, never the secret; a revoked token is refused at once. The UI's
+`ui.allow` and firewall still decide who reaches the API at all.
+
 ### Upgrading an agent from config.yaml alone
 
 An agent whose config.yaml still has `zones`, `dns`, `sites` or

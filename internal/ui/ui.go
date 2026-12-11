@@ -93,9 +93,10 @@ type Server struct {
 	// proxies are the peers whose forwarding headers are believed:
 	// loopback and ui.trusted_proxies, as config.yaml said at start.
 	proxies proxies
-	mu      sync.Mutex // one change at a time
-	seen    seen       // when each notice was first worked out
-	files   fileStamps // what the file watch last saw
+	mu      sync.Mutex   // one change at a time
+	seen    seen         // when each notice was first worked out
+	files   fileStamps   // what the file watch last saw
+	touches tokenTouches // when API tokens' last use was written
 
 	// hash is the account's password hash as this process last knew it:
 	// when the database's differs (`ozone passwd` ran), every session ends.
@@ -142,7 +143,7 @@ func New(cfg Config) (*Server, error) {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /api/session", s.session)
 	m.HandleFunc("POST /api/login", s.login)
-	m.HandleFunc("POST /api/logout", s.authed(s.logout))
+	m.HandleFunc("POST /api/logout", s.authed(sessionOnly(s.logout)))
 
 	m.HandleFunc("GET /api/overview", s.authed(s.overview))
 	m.HandleFunc("POST /api/apply", s.authed(s.apply))
@@ -181,7 +182,11 @@ func New(cfg Config) (*Server, error) {
 	m.HandleFunc("POST /api/notices/read", s.authed(s.markNotices))
 	m.HandleFunc("GET /api/logs", s.authed(s.logs))
 	m.HandleFunc("GET /api/logs/{id}", s.authed(s.logEntry))
-	m.HandleFunc("GET /api/events", s.authed(s.events))
+	m.HandleFunc("GET /api/events", s.authed(sessionOnly(s.events)))
+
+	m.HandleFunc("GET /api/tokens", s.authed(sessionOnly(s.listTokens)))
+	m.HandleFunc("POST /api/tokens", s.authed(sessionOnly(s.addToken)))
+	m.HandleFunc("DELETE /api/tokens/{name}", s.authed(sessionOnly(s.removeToken)))
 
 	m.HandleFunc("/", s.frontend)
 	s.mux = m
@@ -310,8 +315,13 @@ type handler func(w http.ResponseWriter, r *http.Request, se *session)
 // only trace of it.
 func (s *Server) authed(h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		se := s.sessions.get(r)
-		if se == nil {
+		// An API token, when the request sends one, wins over a cookie.
+		var se *session
+		if secret, ok := bearer(r); ok {
+			if se = s.tokenSession(w, r, secret); se == nil {
+				return
+			}
+		} else if se = s.sessions.get(r); se == nil {
 			writeError(w, http.StatusUnauthorized, "not logged in")
 			return
 		}
@@ -320,7 +330,8 @@ func (s *Server) authed(h handler) http.HandlerFunc {
 			return
 		}
 		cl := &changeLog{ResponseWriter: w}
-		if validCSRF(se, r) {
+		// A token is a header no cross-site form can set: no CSRF token.
+		if se.token != nil || validCSRF(se, r) {
 			h(cl, r, se)
 		} else {
 			writeError(cl, http.StatusForbidden, "bad or missing CSRF token; reload the page")

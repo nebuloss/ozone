@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/argon2"
+
+	"github.com/nebuloss/ozone/internal/store"
 )
 
 // Password hashing: argon2id, RFC 9106's second recommended option.
@@ -115,6 +117,9 @@ type session struct {
 	created time.Time
 	seen    time.Time
 	flash   string
+	// token is the API token a request came with: its session is made
+	// for that request alone (tokenSession). Nil for a person signed in.
+	token *store.Token
 	// ended is closed when the session ends (logout, expiry, a new
 	// password): its live streams stop then, rather than at the end of
 	// their life, carrying notices to a browser no longer signed in.

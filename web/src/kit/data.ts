@@ -179,3 +179,35 @@ export function fmtSince(iso: string | undefined): string {
   if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
   return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`
 }
+
+/**
+ * Puts text on the clipboard; resolves to whether it did. The clipboard API
+ * needs a secure context; the UI is on plain HTTP until it has a name, so a
+ * hidden text area and the older copy command stand in there.
+ */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (window.isSecureContext && navigator.clipboard) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // Refused (no permission): the fallback below.
+  }
+  const focused = document.activeElement as HTMLElement | null
+  const area = document.createElement('textarea')
+  area.value = text
+  area.readOnly = true
+  area.className = 'fixed top-0 left-0 opacity-0'
+  document.body.appendChild(area)
+  area.select()
+  let ok = false
+  try {
+    ok = document.execCommand('copy')
+  } catch {
+    ok = false
+  }
+  area.remove()
+  focused?.focus()
+  return ok
+}

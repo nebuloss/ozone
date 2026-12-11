@@ -332,6 +332,22 @@ check "  the configuration view shows where the sites listen" expect_out '"group
 check "remove the plain site" expect_out "204" api DELETE /api/sites/plain.stage.test
 check "  gone from DNS" expect_dns 127.0.0.2 plain.stage.test "NXDOMAIN "
 
+step "web UI on srv: an API token"
+bapi() { # bapi SECRET METHOD PATH [JSON]: with a bearer token, no session
+	curl -s --max-time 30 -H "Authorization: Bearer $1" -X "$2" \
+		${4:+-H 'Content-Type: application/json' --data "$4"} -w '\n%{http_code}' "$UI$3"
+}
+tok=$(curl -s -b "$T/jar-$AGENT" -H "X-CSRF-Token: $(cat "$T/csrf-$AGENT")" -H 'Content-Type: application/json' \
+	--data '{"name":"stage-bot","scope":"sites"}' "$UI/api/tokens" | json secret)
+check "a sites token adds a site, without a session" expect_out '"name":"bot.stage.test"' \
+	bapi "$tok" POST /api/sites '{"name":"bot.stage.test","upstream":"http://127.0.0.1:9000","certificate":"srv","aliases":[]}'
+check "  its name answers" retry 10 expect_dns 127.0.0.2 bot.stage.test "NOERROR 127.0.0.2"
+check "  the token can't change DNS" expect_out "403" bapi "$tok" PUT /api/dns/settings '{"enabled":true}'
+check "  nor manage tokens" expect_out "403" bapi "$tok" GET /api/tokens
+check "  it removes the site" expect_out "204" bapi "$tok" DELETE /api/sites/bot.stage.test
+check "the token revoked from the UI" expect_out "204" api DELETE /api/tokens/stage-bot
+check "  is refused at once" expect_out "401" bapi "$tok" GET /api/sites
+
 step "web UI on srv: a request's detail"
 # A request with credentials through a site, and a DNS query: their
 # detail, by id, has the headers (the credentials masked) and the answer.

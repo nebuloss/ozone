@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { ApiError, api, type LogEntry, type LogHeader, type LogRecord } from '../../api'
-import { Banner, Card, CardTitle, Dialog, Fact, Facts, Spinner, TextButton, errText, fmtBytes, plural, useSnack } from '../../kit'
+import { Banner, Card, CardTitle, Dialog, Fact, Facts, Spinner, TextButton, copyText, errText, fmtBytes, plural, useSnack } from '../../kit'
 import { Icon } from '../../icons'
 import { Link, siteHref } from '../../router'
 import { logEntryHref, logsHref } from '../../route'
@@ -296,40 +296,12 @@ function Records({ list, omitted, truncated }: { list: LogRecord[]; omitted?: nu
   )
 }
 
-/**
- * Copies the entry's address. The clipboard API needs a secure context;
- * the UI is on plain HTTP until it has a name, so a hidden text area and
- * the older copy command stand in there.
- */
+/** Copies the entry's address. */
 function CopyLink({ href }: { href: string }) {
   const snack = useSnack()
   const copy = async () => {
     const url = window.location.origin + href
-    let ok = false
-    try {
-      if (window.isSecureContext && navigator.clipboard) {
-        await navigator.clipboard.writeText(url)
-        ok = true
-      }
-    } catch {
-      // Refused (no permission): the fallback below.
-    }
-    if (!ok) {
-      const focused = document.activeElement as HTMLElement | null
-      const area = document.createElement('textarea')
-      area.value = url
-      area.readOnly = true
-      area.className = 'fixed top-0 left-0 opacity-0'
-      document.body.appendChild(area)
-      area.select()
-      try {
-        ok = document.execCommand('copy')
-      } catch {
-        ok = false
-      }
-      area.remove()
-      focused?.focus()
-    }
+    const ok = await copyText(url)
     snack(ok ? 'Link copied' : `The link couldn't be copied: ${url}`, ok ? 'info' : 'error')
   }
   return (

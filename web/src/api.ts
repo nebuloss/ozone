@@ -200,6 +200,19 @@ export type ConfigView = {
   error?: string
 }
 
+export type TokenScope = 'read' | 'sites' | 'full'
+
+/** An API token, without its secret, except in the answer to its creation. */
+export type ApiToken = {
+  name: string
+  scope: TokenScope
+  /** The secret's first characters, to tell tokens apart. */
+  prefix: string
+  created: string
+  last_used?: string
+  secret?: string
+}
+
 export class ApiError extends Error {
   status: number
   body: unknown
@@ -297,6 +310,9 @@ export const api = {
   markNotices: (ids: string[]) => request<void>('POST', '/api/notices/read', { ids }),
   overview: () => request<Overview>('GET', '/api/overview'),
   apply: () => request<void>('POST', '/api/apply'),
+  tokens: () => request<{ tokens: ApiToken[] }>('GET', '/api/tokens').then((r) => r.tokens),
+  addToken: (name: string, scope: TokenScope) => request<ApiToken>('POST', '/api/tokens', { name, scope }),
+  removeToken: (name: string) => request<void>('DELETE', `/api/tokens/${encodeURIComponent(name)}`),
 
   sites: () => request<{ zones: string[]; sites: Site[] }>('GET', '/api/sites'),
   /** One site, with what its page shows besides: the zones, and its last checks. */

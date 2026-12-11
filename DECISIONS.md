@@ -3,6 +3,34 @@
 Every deviation from PLAN.md, and every choice the plan leaves open, with
 the reason. Newest first.
 
+## 2026-12-11: API tokens
+
+- **Scripts and agents get tokens, not the password.** The UI's API was
+  only usable with the account's password: a login, a cookie and a CSRF
+  token, rate-limited, ended by `ozone passwd`, logged as the one user. A
+  token is a bearer secret with a scope, revocable alone, and its changes
+  are logged under its name.
+- **Three scopes, by what is changed:** `read` (every GET), `sites`
+  (also changes under `/api/sites`), `full` (everything the API changes).
+  Finer rules (per zone, per site) would need a rule language for little
+  gain: one person runs these agents.
+- **Tokens never manage tokens, nor sign out or follow events:** those
+  stay with a person signed in, so a leaked token can't make itself a
+  successor.
+- **Stored as SHA-256, not argon2.** The secret is 32 random bytes:
+  nothing to guess, so a slow hash adds nothing but load on every call.
+  The first characters are kept apart, to tell tokens apart in the list.
+- **No CSRF for tokens:** CSRF exists because a browser sends cookies by
+  itself; a cross-site page can't set an Authorization header.
+- **Last use is written at most once a minute per token**, through the
+  UI's own-write path, so a busy script doesn't rewrite the database (and
+  wake the file watch) on every call.
+- **Managed from Settings, and from `ozone token` on the agent.** The
+  CLI is for a script or an agent with a root shell there, which needs a
+  token and has no business knowing the UI's password: whoever has root
+  on the agent could set the password anyway (`ozone passwd`). The secret
+  is printed alone on stdout, for `T=$(ozone token add ...)`.
+
 ## 2026-12-08: a request's detail and its link
 
 - **The live log keeps the headers and the DNS answer, never a body.**
