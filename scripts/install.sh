@@ -277,12 +277,14 @@ if [ "$WITH_OPENRC" -eq 1 ]; then
 		say "both services read the certificates through group $CERT_GROUP"
 	fi
 	if [ "$CHANGED" -eq 1 ]; then
-		$SUDO rc-service "$SERVICE" restart >/dev/null ||
-			die "$SERVICE didn't start: rc-service $SERVICE status, and its log in syslog (tag $SERVICE)"
+		# The UI first: it brings the database to the new schema, which the
+		# agent's start (ozone apply, read-only) then reads.
 		if $SUDO test -f /etc/ozone/config.yaml; then
 			$SUDO rc-service "$SERVICE-ui" restart >/dev/null ||
 				die "$SERVICE-ui didn't start: rc-service $SERVICE-ui status, and its log in syslog (tag $SERVICE-ui)"
 		fi
+		$SUDO rc-service "$SERVICE" restart >/dev/null ||
+			die "$SERVICE didn't start: rc-service $SERVICE status, and its log in syslog (tag $SERVICE)"
 		say "$SERVICE and $SERVICE-ui added to the default runlevel and (re)started"
 	else
 		# Started if they were stopped, left alone if running.
@@ -316,11 +318,12 @@ if [ "$WITH_SYSTEMD" -eq 1 ]; then
 	$SUDO systemctl daemon-reload
 	$SUDO systemctl enable "$SERVICE.service" "$SERVICE-ui.service" >/dev/null
 	if [ "$CHANGED" -eq 1 ]; then
-		$SUDO systemctl restart "$SERVICE.service" ||
-			die "$SERVICE.service didn't start: journalctl -u $SERVICE"
-		# Skipped by systemd until config.yaml exists.
+		# The UI first: it brings the database to the new schema, which the
+		# agent's start then reads. Skipped by systemd until config.yaml exists.
 		$SUDO systemctl restart "$SERVICE-ui.service" ||
 			die "$SERVICE-ui.service didn't start: journalctl -u $SERVICE-ui"
+		$SUDO systemctl restart "$SERVICE.service" ||
+			die "$SERVICE.service didn't start: journalctl -u $SERVICE"
 		say "$SERVICE.service and $SERVICE-ui.service enabled and (re)started"
 	else
 		# Started if they were stopped, left alone if running.
