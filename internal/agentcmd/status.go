@@ -184,6 +184,10 @@ func StatusConfig(ctx context.Context, c *agentcfg.Config, now time.Time) (*Repo
 					dial(ctx, a, r, s.Name, "upstream ", render.HostPort(u))
 				}
 			}
+			for _, k := range s.HealthChecks {
+				status, err := Probe(ctx, c, s, k.Path)
+				r.check(CheckPassed(k, status, err), s.Name, "health check %s", CheckLine(k, status, err))
+			}
 		})
 	}
 	if c.DNS != nil {

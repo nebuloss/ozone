@@ -3,6 +3,37 @@
 Every deviation from PLAN.md, and every choice the plan leaves open, with
 the reason. Newest first.
 
+## 2026-12-17: health checks, and an MCP endpoint
+
+- **A change keeps what works.** Each site may list health checks
+  (`GET path`, a status or "below 500"). A change runs them on the
+  running agent first, applies, then runs again those that passed; one
+  that fails undoes the change (the agent reloaded from the database,
+  the transaction rolled back). Taken from CaddyUI's "expectations".
+- **Only regressions undo a change.** A check failing already (an
+  upstream VM off) must not freeze every other edit; the status shows it.
+  A new or renamed site's checks have no "before", so they don't hold its
+  own creation back either: they guard the changes after it.
+- **Called health checks, not checks:** the API's `checks` are already
+  the status results on a site's page.
+- **Probed from the UI's process, straight to the agent's address**, not
+  through the admin API: it is the request a client makes, minus DNS
+  (which the status checks apart). No redirect is followed and the
+  certificate isn't verified: a 301 or an expired certificate is the
+  site's answer, checked elsewhere. 5 s per check, 8 at a time, at most
+  10 per site, so a change waits seconds at worst.
+- **MCP inside the UI, not a separate binary.** `POST /api/mcp` speaks
+  Streamable HTTP with JSON answers and no session: an MCP client needs
+  only the URL and a token, nothing installed. Each tool is dispatched
+  to the API's own handler with the caller's token, so scopes, validation,
+  health checks and the change log are the API's, not reimplemented.
+  Tools a token's scope can't use aren't listed. Sessions (cookies) are
+  refused there: a browser has no reason to call it, and an Origin from
+  another host is refused.
+- **`update_site` merges**: the agent gives the fields to change, the
+  rest is read first, so an agent can't drop aliases or checks by
+  leaving them out.
+
 ## 2026-12-11: API tokens
 
 - **Scripts and agents get tokens, not the password.** The UI's API was

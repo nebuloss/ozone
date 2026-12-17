@@ -169,6 +169,10 @@ func (c *Config) validatePlaceholders(bad func(string, ...any)) {
 	}
 }
 
+// MaxHealthChecks is the most checks a site has: each runs twice in every
+// change.
+const MaxHealthChecks = 10
+
 // validateSites checks each site (certs are the certificates' names),
 // then that each name, a site's or an alias, belongs to one site.
 func (c *Config) validateSites(certs map[string]bool, bad func(string, ...any)) {
@@ -243,6 +247,21 @@ func (c *Config) validateSites(certs map[string]bool, bad func(string, ...any)) 
 				bad("%s: redirect %s: redirects to itself", where, r.Path)
 			}
 			paths[r.Path] = true
+		}
+		if len(s.HealthChecks) > MaxHealthChecks {
+			bad("%s: %d health checks, at most %d", where, len(s.HealthChecks), MaxHealthChecks)
+		}
+		checked := map[string]bool{}
+		for _, k := range s.HealthChecks {
+			switch {
+			case !strings.HasPrefix(k.Path, "/") || strings.ContainsAny(k.Path, " #\t\n"):
+				bad("%s: health check %q: the path must start with / (a query is allowed, no spaces)", where, k.Path)
+			case checked[k.Path]:
+				bad("%s: health check %s: listed twice", where, k.Path)
+			case k.Status != 0 && (k.Status < 100 || k.Status > 599):
+				bad("%s: health check %s: status %d is not an HTTP status (100 to 599; empty for any answer below 500)", where, k.Path, k.Status)
+			}
+			checked[k.Path] = true
 		}
 	}
 	// Each name, a site's or an alias, belongs to one site.

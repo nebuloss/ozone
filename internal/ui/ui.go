@@ -67,6 +67,9 @@ type Config struct {
 	// LogEntry reads one entry of it, with its detail, by id
 	// (agentcmd.ErrLogGone once the agent forgot it).
 	LogEntry func(ctx context.Context, c *agentcfg.Config, id string) (*agentcmd.LogEntry, error)
+	// Probe asks the running agent for a site's path and returns the
+	// answer's status (agentcmd.Probe). Nil: changes aren't checked.
+	Probe func(ctx context.Context, c *agentcfg.Config, s *agentcfg.Site, path string) (int, error)
 	// Runtime reads the agent process's figures. Nil: the diagnostics
 	// leave the agent out.
 	Runtime func(ctx context.Context, c *agentcfg.Config) (*agentcmd.Runtime, error)
@@ -187,6 +190,14 @@ func New(cfg Config) (*Server, error) {
 	m.HandleFunc("GET /api/tokens", s.authed(sessionOnly(s.listTokens)))
 	m.HandleFunc("POST /api/tokens", s.authed(sessionOnly(s.addToken)))
 	m.HandleFunc("DELETE /api/tokens/{name}", s.authed(sessionOnly(s.removeToken)))
+
+	// MCP's Streamable HTTP, answers only: no stream to GET, no session
+	// to DELETE.
+	m.HandleFunc("POST /api/mcp", s.authed(s.mcp))
+	m.HandleFunc("/api/mcp", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Allow", http.MethodPost)
+		writeError(w, http.StatusMethodNotAllowed, "POST JSON-RPC requests here")
+	})
 
 	m.HandleFunc("/", s.frontend)
 	s.mux = m
@@ -438,7 +449,8 @@ func conflicts(format string, args ...any) error { return &conflict{fmt.Sprintf(
 
 // change runs edit in a database transaction, then validates the whole
 // resulting configuration (and check, if given, on it), applies it to the
-// agent, and only then commits. Nothing is committed when any step fails.
+// agent, runs the sites' checks that passed before (see guard.go), and
+// only then commits. Nothing is committed when any step fails.
 // The topics (and config) are told.
 //
 // The change runs to its end whatever the client does: once Caddy may have
@@ -455,6 +467,9 @@ func (s *Server) change(ctx context.Context, edit func(tx *store.Tx) error, chec
 	if err != nil {
 		return nil, err
 	}
+	// What the agent runs, before the change: what its checks pass on.
+	// Without it (it doesn't build), the change isn't checked.
+	old, _ := s.current(ctx)
 	tx, err := s.cfg.Store.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("the database: %w", err)
@@ -482,6 +497,7 @@ func (s *Server) change(ctx context.Context, edit func(tx *store.Tx) error, chec
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
+	keep := s.baseline(ctx, old, c)
 	if err := s.cfg.Apply(ctx, c); err != nil {
 		tx.Rollback()
 		var refused *agentcmd.HTTPError
@@ -493,6 +509,11 @@ func (s *Server) change(ctx context.Context, edit func(tx *store.Tx) error, chec
 		// c all the same. Put back what the database holds.
 		s.restore(ctx)
 		return nil, fmt.Errorf("the change couldn't be applied, nothing was changed: %w", err)
+	}
+	if err := s.broken(ctx, c, keep); err != nil {
+		tx.Rollback()
+		s.restore(ctx)
+		return nil, err
 	}
 	if err := s.ownWrite(tx.Commit); err != nil {
 		// The agent runs c, which the database doesn't hold: put back

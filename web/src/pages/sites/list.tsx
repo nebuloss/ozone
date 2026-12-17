@@ -108,6 +108,11 @@ export function Sites() {
                       {(s.redirects ?? []).length > 0 && (
                         <Chip title={s.redirects.map((r) => `${r.path} → ${r.to}`).join('\n')}>{plural(s.redirects.length, 'redirect')}</Chip>
                       )}
+                      {(s.health_checks ?? []).length > 0 && (
+                        <Chip title={s.health_checks.map((k) => `GET ${k.path} → ${k.status ?? 'below 500'}`).join('\n')}>
+                          {plural(s.health_checks.length, 'health check')}
+                        </Chip>
+                      )}
                     </>
                   }
                   actions={

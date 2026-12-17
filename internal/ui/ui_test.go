@@ -66,6 +66,7 @@ func writeCert(t *testing.T, dir, name string, notAfter time.Time, hosts ...stri
 }
 
 type fixture struct {
+	probes  []string // the checks run: site name and path
 	t       *testing.T
 	dir     string
 	config  string // config.yaml's path
@@ -185,6 +186,16 @@ func (f *fixture) start() {
 			}
 			f.applied = append(f.applied, c)
 			return nil
+		},
+		// A site answers 502 when its upstream says "broken", 200 else.
+		Probe: func(_ context.Context, _ *agentcfg.Config, x *agentcfg.Site, path string) (int, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.probes = append(f.probes, x.Name+path)
+			if strings.Contains(x.Upstream, "broken") {
+				return 502, nil
+			}
+			return 200, nil
 		},
 		Status: func(_ context.Context, _ *agentcfg.Config) (*agentcmd.Report, error) {
 			f.mu.Lock()

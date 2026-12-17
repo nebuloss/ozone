@@ -66,6 +66,10 @@ func tokenAllows(scope string, r *http.Request) bool {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		return true
 	}
+	if r.URL.Path == "/api/mcp" {
+		// A transport: each tool's call is checked as its own request.
+		return true
+	}
 	switch scope {
 	case store.ScopeFull:
 		return true

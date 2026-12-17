@@ -96,32 +96,43 @@ type Site struct {
 	// the main upstream's page is sent instead, as a 404, so a tunnel
 	// behind it shows nothing but the site.
 	WebsocketFallback bool `json:"websocket_fallback" yaml:"websocket_fallback,omitempty"`
+	// Checks are requests the site must keep answering: a change that
+	// makes one fail, when it passed before, is undone.
+	HealthChecks []HealthCheck `json:"health_checks" yaml:"health_checks,omitempty"`
+}
+
+// HealthCheck is one request a site must keep answering: GET Path, from
+// the agent itself, answered with Status (0: any answer below 500).
+type HealthCheck struct {
+	Path   string `json:"path" yaml:"path"`
+	Status int    `json:"status,omitempty" yaml:"status,omitempty"`
 }
 
 // Clone is a copy of x that shares no slice with it.
 func (x Site) Clone() Site {
 	x.Aliases = append([]string(nil), x.Aliases...)
 	x.Redirects = append([]Redirect(nil), x.Redirects...)
+	x.HealthChecks = append([]HealthCheck(nil), x.HealthChecks...)
 	return x
 }
 
 // siteColumns are the sites table's columns, in the order of siteArgs
 // and scanSite: inserting, updating and reading a site share them.
 var siteColumns = []string{"name", "upstream", "certificate", "websocket_upstream", "tls_insecure_upstream",
-	"aliases", "block_exploits", "max_body_mb", "redirects", "websocket_fallback"}
+	"aliases", "block_exploits", "max_body_mb", "redirects", "websocket_fallback", "health_checks"}
 
 // siteArgs are x's values for siteColumns, lists as stored.
 func siteArgs(x Site) []any {
 	return []any{x.Name, x.Upstream, x.Certificate, x.WebsocketUpstream, x.TLSInsecureUpstream,
-		list(x.Aliases), x.BlockExploits, x.MaxBodyMB, redirectsJSON(x.Redirects), x.WebsocketFallback}
+		list(x.Aliases), x.BlockExploits, x.MaxBodyMB, jsonList(x.Redirects), x.WebsocketFallback, jsonList(x.HealthChecks)}
 }
 
 // scanSite reads a row of siteColumns.
 func scanSite(rows *sql.Rows) (Site, error) {
 	var x Site
-	var aliases, redirects string
+	var aliases, redirects, checks string
 	if err := rows.Scan(&x.Name, &x.Upstream, &x.Certificate, &x.WebsocketUpstream, &x.TLSInsecureUpstream,
-		&aliases, &x.BlockExploits, &x.MaxBodyMB, &redirects, &x.WebsocketFallback); err != nil {
+		&aliases, &x.BlockExploits, &x.MaxBodyMB, &redirects, &x.WebsocketFallback, &checks); err != nil {
 		return x, err
 	}
 	if err := json.Unmarshal([]byte(redirects), &x.Redirects); err != nil {
@@ -129,6 +140,12 @@ func scanSite(rows *sql.Rows) (Site, error) {
 	}
 	if len(x.Redirects) == 0 {
 		x.Redirects = nil
+	}
+	if err := json.Unmarshal([]byte(checks), &x.HealthChecks); err != nil {
+		return x, fmt.Errorf("site %s: stored checks: %w", x.Name, err)
+	}
+	if len(x.HealthChecks) == 0 {
+		x.HealthChecks = nil
 	}
 	if err := unlist(aliases, &x.Aliases); err != nil {
 		return x, fmt.Errorf("site %s: aliases: %w", x.Name, err)
@@ -305,10 +322,10 @@ func list(v []string) string {
 	return string(b)
 }
 
-// redirectsJSON is a site's redirects as stored: a JSON array, never null.
-func redirectsJSON(v []Redirect) string {
+// jsonList is v as stored: a JSON array, never null.
+func jsonList[T any](v []T) string {
 	if v == nil {
-		v = []Redirect{}
+		v = []T{}
 	}
 	b, _ := json.Marshal(v)
 	return string(b)

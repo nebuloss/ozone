@@ -425,6 +425,17 @@ func CleanSite(x store.Site) store.Site {
 		}
 	}
 	out.WebsocketFallback = x.WebsocketFallback && out.WebsocketUpstream != ""
+	out.HealthChecks = nil
+	for _, k := range x.HealthChecks {
+		k.Path = strings.TrimSpace(k.Path)
+		if k.Path == "" && k.Status == 0 {
+			continue
+		}
+		if k.Path == "" {
+			k.Path = "/"
+		}
+		out.HealthChecks = append(out.HealthChecks, k)
+	}
 	return out
 }
 

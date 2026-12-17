@@ -27,7 +27,7 @@ import {
 } from '../../kit'
 import { READS } from '../../live'
 import { Link, certHref, navigate, siteHref } from '../../router'
-import { CertPicker, RedirectsField } from './fields'
+import { CertPicker, HealthChecksField, RedirectsField } from './fields'
 
 const blank: SiteInput = {
   name: '',
@@ -40,6 +40,7 @@ const blank: SiteInput = {
   max_body_mb: 0,
   redirects: [],
   websocket_fallback: false,
+  health_checks: [],
 }
 
 /** A name's first label: what an alias of it would most likely be. */
@@ -118,8 +119,20 @@ export function SitePage({ name }: { name?: string }) {
     source: existing,
     pick: (site: Site | null): SiteInput | undefined => {
       if (!site) return undefined
-      const { name, upstream, certificate, websocket_upstream, tls_insecure_upstream, aliases, block_exploits, max_body_mb, redirects, websocket_fallback } = site
-      return { name, upstream, certificate, websocket_upstream, tls_insecure_upstream, aliases: aliases ?? [], block_exploits, max_body_mb, redirects: redirects ?? [], websocket_fallback }
+      const { name, upstream, certificate, websocket_upstream, tls_insecure_upstream, aliases, block_exploits, max_body_mb, redirects, websocket_fallback, health_checks } = site
+      return {
+        name,
+        upstream,
+        certificate,
+        websocket_upstream,
+        tls_insecure_upstream,
+        aliases: aliases ?? [],
+        block_exploits,
+        max_body_mb,
+        redirects: redirects ?? [],
+        websocket_fallback,
+        health_checks: health_checks ?? [],
+      }
     },
     blank,
     save: (form) => (editing ? api.updateSite(name, form) : api.createSite(form)),
@@ -263,6 +276,12 @@ export function SitePage({ name }: { name?: string }) {
         <Card>
           <CardTitle description="An exact path of this site sent elsewhere.">Redirects</CardTitle>
           <RedirectsField value={form.redirects} onChange={set('redirects')} />
+        </Card>
+        <Card>
+          <CardTitle description="Requests this site must keep answering. A later change that breaks one that passed is undone, and the status checks them all the time.">
+            Health checks
+          </CardTitle>
+          <HealthChecksField value={form.health_checks} onChange={set('health_checks')} />
         </Card>
         {s?.cert && (
           <p className="m-0 text-xs text-on-surface-variant">

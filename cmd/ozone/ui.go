@@ -102,6 +102,7 @@ func runUI(listen, config string, level slog.Level) error {
 		Logs:     agentcmd.Logs,
 		LogEntry: agentcmd.LogEntryByID,
 		Runtime:  agentcmd.AgentRuntime,
+		Probe:    agentcmd.Probe,
 		Version:  version.String(),
 		Logger:   logger,
 	})

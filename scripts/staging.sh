@@ -348,6 +348,27 @@ check "  it removes the site" expect_out "204" bapi "$tok" DELETE /api/sites/bot
 check "the token revoked from the UI" expect_out "204" api DELETE /api/tokens/stage-bot
 check "  is refused at once" expect_out "401" bapi "$tok" GET /api/sites
 
+step "web UI on srv: health checks undo a change that breaks a site"
+hc='"name":"hc.stage.test","certificate":"srv","aliases":[],"health_checks":[{"path":"/","status":200}]'
+check "a site with a health check" expect_out '"health_checks":[{"path":"/","status":200}]' \
+	api POST /api/sites "{$hc,\"upstream\":\"http://127.0.0.1:9000\"}"
+check "  the status runs it" expect_out "ok   hc.stage.test: health check GET /: 200" oz status srv
+check "  a dead upstream is undone" expect_out "hc.stage.test: GET /: answered 502, want 200" \
+	api PUT /api/sites/hc.stage.test "{$hc,\"upstream\":\"http://127.0.0.1:9001\"}"
+check "  the database kept the upstream" expect_out '"upstream":"http://127.0.0.1:9000"' api GET /api/sites/hc.stage.test
+check "  and the agent serves it still" https hc.stage.test 127.0.0.2 "hello from upstream" srv
+
+step "web UI on srv: the MCP endpoint"
+tok=$(curl -s -b "$T/jar-$AGENT" -H "X-CSRF-Token: $(cat "$T/csrf-$AGENT")" -H 'Content-Type: application/json' \
+	--data '{"name":"stage-mcp","scope":"sites"}' "$UI/api/tokens" | json secret)
+check "initialize" expect_out '"protocolVersion":"2025-06-18"' bapi "$tok" POST /api/mcp \
+	'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"staging","version":"1"}}}'
+check "  tools/list has the site tools" expect_out '"name":"update_site"' bapi "$tok" POST /api/mcp '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+check "  a tool removes the site" expect_out '"text":"done"' bapi "$tok" POST /api/mcp \
+	'{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"remove_site","arguments":{"name":"hc.stage.test"}}}'
+check "  it is gone" expect_out "404" api GET /api/sites/hc.stage.test
+check "  the token revoked" expect_out "204" api DELETE /api/tokens/stage-mcp
+
 step "web UI on srv: a request's detail"
 # A request with credentials through a site, and a DNS query: their
 # detail, by id, has the headers (the credentials masked) and the answer.

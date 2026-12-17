@@ -39,6 +39,9 @@ func (s *Server) sitesJSON(c *agentcfg.Config) []siteJSON {
 		if j.Aliases == nil {
 			j.Aliases = []string{}
 		}
+		if j.HealthChecks == nil {
+			j.HealthChecks = []store.HealthCheck{}
+		}
 		if ci, ok := infos[x.Certificate]; ok && x.HTTPS() {
 			cj := s.certJSON(ci)
 			j.Cert = &cj

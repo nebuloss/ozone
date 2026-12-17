@@ -47,7 +47,7 @@ export function TokensCard() {
   return (
     <Card>
       <CardTitle
-        description="For scripts and agents: they call this UI's API with Authorization: Bearer <token>, without the password. No token manages tokens or the account."
+        description="For scripts and AI agents: they call this UI's API, or its MCP endpoint (/api/mcp), with Authorization: Bearer <token>, without the password. No token manages tokens or the account."
         aside={
           <TonalButton icon="add" onClick={() => setAdding(true)}>
             New token
@@ -141,6 +141,7 @@ function Secret({ token, onClose }: { token: ApiToken; onClose: () => void }) {
   const snack = useSnack()
   const secret = token.secret ?? ''
   const example = `curl -H "Authorization: Bearer ${secret}" ${window.location.origin}/api/sites`
+  const mcp = `claude mcp add --transport http ozone-${token.name} ${window.location.origin}/api/mcp --header "Authorization: Bearer ${secret}"`
   const copy = async (text: string, what: string) =>
     snack((await copyText(text)) ? `${what} copied` : `The ${what.toLowerCase()} couldn't be copied`, 'info')
   return (
@@ -162,6 +163,11 @@ function Secret({ token, onClose }: { token: ApiToken; onClose: () => void }) {
       <div className="flex items-start gap-2 rounded-[var(--radius-md3-m)] bg-surface-lowest px-3 py-2">
         <code className="min-w-0 flex-1 font-mono text-xs break-all text-on-surface-variant">{example}</code>
         <IconButton icon="copy" label="Copy the example" onClick={() => void copy(example, 'Example')} />
+      </div>
+      <p className="mt-4 mb-2 text-sm">For an AI agent, as MCP tools (here Claude Code):</p>
+      <div className="flex items-start gap-2 rounded-[var(--radius-md3-m)] bg-surface-lowest px-3 py-2">
+        <code className="min-w-0 flex-1 font-mono text-xs break-all text-on-surface-variant">{mcp}</code>
+        <IconButton icon="copy" label="Copy the MCP command" onClick={() => void copy(mcp, 'Command')} />
       </div>
     </Dialog>
   )

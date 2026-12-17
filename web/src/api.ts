@@ -46,6 +46,8 @@ export type Site = {
   redirects: Redirect[]
   /** The websocket upstream's errors answered with the site's page, as 404. */
   websocket_fallback: boolean
+  /** Requests the site must keep answering: a change that breaks one that passed is undone. */
+  health_checks: HealthCheck[]
   https: boolean
   cert?: Cert
   problem?: string
@@ -54,9 +56,12 @@ export type Site = {
 /** An exact path of a site sent elsewhere. */
 export type Redirect = { path: string; to: string; code?: number }
 
+/** GET path, from the agent, answered with status (omitted: any answer below 500). */
+export type HealthCheck = { path: string; status?: number }
+
 export type SiteInput = Pick<
   Site,
-  'name' | 'upstream' | 'certificate' | 'websocket_upstream' | 'tls_insecure_upstream' | 'aliases' | 'block_exploits' | 'max_body_mb' | 'redirects' | 'websocket_fallback'
+  'name' | 'upstream' | 'certificate' | 'websocket_upstream' | 'tls_insecure_upstream' | 'aliases' | 'block_exploits' | 'max_body_mb' | 'redirects' | 'websocket_fallback' | 'health_checks'
 >
 
 export type CheckState = 'ok' | 'fail' | 'info'

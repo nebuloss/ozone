@@ -281,6 +281,41 @@ as from the UI, with user `token:<name>`. The database keeps the secret's
 SHA-256, never the secret; a revoked token is refused at once. The UI's
 `ui.allow` and firewall still decide who reaches the API at all.
 
+#### MCP: the API as tools for AI agents
+
+`POST /api/mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
+endpoint (Streamable HTTP, answers as plain JSON, no session) that takes an
+API token. For Claude Code:
+
+```sh
+claude mcp add --transport http ozone https://ozone.example.org/api/mcp \
+  --header "Authorization: Bearer ozt_..."
+```
+
+Its tools: `list_sites`, `get_site`, `add_site`, `update_site` (changes
+only the fields given), `remove_site`, `list_certificates`, `status`,
+`recent_requests`, `dns_lookup`, `get_dns`, `add_record`, `remove_record`.
+Each is an ordinary call of the API with the token, so the token's scope
+decides (a `read` token lists only the reading tools), and a change is
+checked, applied, logged and undone exactly as from the UI.
+
+#### Health checks
+
+A site can list requests it must keep answering: `GET <path>`, wanting a
+given status or, without one, any answer below 500. Before a change is
+applied the agent runs every site's health checks; after, it runs again
+the ones that passed. If one now fails, the change is undone: the agent
+is put back on its previous configuration, nothing is stored, and the
+change is refused with what broke (`app.example.org: GET /health:
+answered 502, want 200`). A check that failed already doesn't hold
+changes back, and the status (`ozone status`, the site's page) runs them
+all the time.
+
+The request goes to the agent's own address (443 for an HTTPS site, 80
+for a plain one) with the site's name, follows no redirect and doesn't
+verify the certificate (the status checks it apart). It comes from the
+agent's own address: a site's allow list must let it in.
+
 ### Upgrading an agent from config.yaml alone
 
 An agent whose config.yaml still has `zones`, `dns`, `sites` or
